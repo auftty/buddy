@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -1 165 57" fill="#344d3d">
+  <!-- Hand-lettered for Buddy: soft shoulders, tapered stems and an open y. -->
+  <g transform="translate(6 0) skewX(-5)">
+    <path fill-rule="evenodd" d="M4 5 15 2l-1 18c2-3 6-5 10-5 8 0 12 6 11 14-1 10-8 16-18 16-6 0-12-2-15-5L4 5Zm10 22-1 9c1 2 3 3 5 3 4 0 7-5 7-11 0-4-2-6-4-6-3 0-5 2-7 5Z"/>
+    <path d="m39 17 10-2-1 18c0 3 1 5 4 5s5-3 6-7l1-14 10-2-1 21c0 3 1 4 4 4l-1 4c-6 2-10 1-12-4-3 4-6 5-11 5-7 0-11-4-10-12l1-16Z"/>
+    <path id="d" fill-rule="evenodd" d="m94 6 10-4-2 34c0 3 1 4 4 4l-1 4c-6 2-10 1-12-3-3 3-6 4-10 4-7 0-11-5-10-13 1-11 8-17 16-17l5 1V6Zm-1 16-4-1c-4 0-7 5-7 11 0 4 2 6 4 6 3 0 5-2 6-5l1-11Z"/>
+    <use href="#d" x="32"/>
+    <path d="m136 17 9-2 2 17 5-17 5 2-9 25c-3 8-8 12-15 11l-1-6c5-1 8-3 9-7l-5-23Z"/>
+  </g>
+</svg>

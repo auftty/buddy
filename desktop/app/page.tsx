@@ -149,7 +149,13 @@ export default function Home() {
   const historyFull = messages.length >= maxHistoryMessages;
 
   return <main className="shell">
-    <header><span className="mark">B</span><h1>Buddy</h1>{historyFull && <button onClick={startNewConversation}>Новый разговор</button>}</header>
+    <header>
+      <h1 className="brand" aria-label="buddy" lang="en">
+        <img src="/brand/bear.webp" width="51" height="56" alt="" />
+        <img src="/brand/buddy.svg" width="116" height="40" alt="" />
+      </h1>
+      {historyFull && <button onClick={startNewConversation}>Новый разговор</button>}
+    </header>
     <section className="conversation" aria-live="polite">
       {messages.length === 0 ? <p className="empty">Чтобы начать, скажите что-нибудь по-английски.</p> : messages.map((message, index) => <article className={`message ${message.role}`} key={`${message.role}-${index}`}><div className="label">{message.role === 'user' ? 'Вы' : 'Buddy'}</div><p lang="en">{message.text}</p></article>)}
       {status === 'waiting' && <p className="waiting">Ждём ответ Buddy…</p>}
