@@ -55,16 +55,27 @@ async function collectE2eFiles(path) {
   return files;
 }
 
-export async function run(specPath, e2ePath = defaultE2ePath) {
-  specPath ??= await resolveSpec();
-  const specText = await readFile(resolve(specPath), 'utf8');
+export async function mainSpecs(root = projectRoot) {
+  const paths = [];
+  for await (const path of glob('openspec/specs/**/spec.md', { cwd: root })) paths.push(join(root, path));
+  if (!paths.length) throw new Error('No main specifications found.');
+  return paths.sort();
+}
+
+export async function run(specPaths, e2ePath = defaultE2ePath) {
+  const sources = specPaths?.length ? specPaths.map((path) => resolve(path)) : await mainSpecs();
+  const specText = (await Promise.all(sources.map((path) => readFile(path, 'utf8')))).join('\n');
   const files = await collectE2eFiles(e2ePath);
   const e2eText = (await Promise.all(files.map((file) => readFile(file, 'utf8')))).join('\n');
   const errors = checkCoverage(specText, e2eText);
   if (errors.length) {
     throw new Error(['Specification coverage check failed:', ...errors].join('\n'));
   }
-  return { specPath: resolve(specPath), e2eFiles: files.map((file) => relative(process.cwd(), file)) };
+  return { specPaths: sources, e2eFiles: files.map((file) => relative(process.cwd(), file)) };
+}
+
+function options(args, name) {
+  return args.flatMap((arg, index) => (arg === name ? [args[index + 1]] : [])).filter(Boolean);
 }
 
 function option(args, name, fallback) {
@@ -73,10 +84,11 @@ function option(args, name, fallback) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  const specPath = option(process.argv.slice(2), '--spec', undefined);
-  const e2ePath = option(process.argv.slice(2), '--e2e', defaultE2ePath);
-  if ((process.argv.includes('--spec') && !specPath) || !e2ePath) throw new Error('Usage: node e2e/spec-coverage.mjs [--spec PATH] [--e2e PATH]');
-  run(specPath, e2ePath)
-    .then(({ specPath: source, e2eFiles }) => console.log(`Specification coverage OK: ${source} (${e2eFiles.length} E2E files)`))
+  const args = process.argv.slice(2);
+  const specPaths = options(args, '--spec');
+  const e2ePath = option(args, '--e2e', defaultE2ePath);
+  if ((args.includes('--spec') && specPaths.length === 0) || !e2ePath) throw new Error('Usage: node e2e/spec-coverage.mjs [--spec PATH]... [--e2e PATH]');
+  run(specPaths, e2ePath)
+    .then(({ specPaths: sources, e2eFiles }) => console.log(`Specification coverage OK: ${sources.join(', ')} (${e2eFiles.length} E2E files)`))
     .catch((error) => { console.error(error.message); process.exitCode = 1; });
 }
