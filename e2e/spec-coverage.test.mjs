@@ -1,6 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkCoverage } from './spec-coverage.mjs';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { checkCoverage, resolveSpec } from './spec-coverage.mjs';
+
+test('selects the active delta before archive and the main spec afterwards', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'buddy-spec-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const delta = join(root, 'openspec/changes/new-feature/specs/nested/example/spec.md');
+  const main = join(root, 'openspec/specs/nested/example/spec.md');
+  const archive = join(root, 'openspec/changes/archive/date-new-feature/specs/nested/example/spec.md');
+  for (const path of [archive, delta]) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, '');
+  }
+  assert.equal(await resolveSpec(root), delta);
+  await rm(delta);
+  await assert.rejects(resolveSpec(root), /No active or main specification/);
+  await mkdir(dirname(main), { recursive: true });
+  await writeFile(main, '');
+  assert.equal(await resolveSpec(root), main);
+  await writeFile(delta, '');
+  await assert.rejects(resolveSpec(root), /Multiple specs/);
+});
 
 test('accepts complete scenario coverage', () => {
   assert.deepEqual(checkCoverage('## [SD-001]\n## [SD-002]', 'test [SD-001] test [SD-002]'), []);

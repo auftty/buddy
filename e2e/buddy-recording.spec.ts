@@ -7,7 +7,7 @@ import {
 } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
-import { mkdtemp, readFile, readdir, rename, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -29,17 +29,12 @@ async function closeBuddy(
   scenarioIds: string,
 ): Promise<void> {
   if (!app) return;
+  const video = videoDir ? app.windows()[0]?.video() : undefined;
   await app.close();
-  if (!videoDir) return;
-  const videos = (await readdir(videoDir)).filter((file) =>
-    file.endsWith(".webm"),
-  );
-  const video = videos.at(-1);
-  if (video)
-    await rename(
-      join(videoDir, video),
-      join(videoDir, `e2e-${scenarioIds}.webm`),
-    );
+  if (videoDir && video) {
+    await video.saveAs(join(videoDir, `e2e-${scenarioIds}.webm`));
+    await video.delete();
+  }
 }
 
 function electronExecutable(): string {
@@ -113,6 +108,7 @@ async function startGo(scratch: string): Promise<ChildProcess> {
 async function launchBuddy(userDataDir: string): Promise<ElectronApplication> {
   const app = await electron.launch({
     executablePath: electronExecutable(),
+    slowMo: demoSlowMo,
     args: [
       join(root, "desktop"),
       "--enable-sandbox",
@@ -322,7 +318,7 @@ test("[SD-004] rejects no-byte recording without POST", async () => {
 });
 
 test("[SD-007] retries the same failed turn without duplicating history", async () => {
-  process.env.BUDDY_E2E_FAIL_FIRST = "1";
+  process.env.BUDDY_E2E_RETRY_SECOND = "1";
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server: ChildProcess | undefined;
   let app: ElectronApplication | undefined;
@@ -330,29 +326,33 @@ test("[SD-007] retries the same failed turn without duplicating history", async 
     server = await startGo(scratch);
     app = await launchBuddy(join(scratch, "electron-profile"));
     const page = await app.firstWindow();
-    const posts: Buffer[] = [];
-    page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns"))
-        posts.push(request.postDataBuffer() ?? Buffer.alloc(0));
+    const statuses: number[] = [];
+    page.on("response", (response) => {
+      if (response.url().endsWith("/v1/turns")) statuses.push(response.status());
     });
-    await page.locator(".conversation").click();
-    await page.keyboard.down("Space");
-    await expect(
-      page.getByRole("button", { name: "Остановить и отправить" }),
-    ).toBeVisible();
-    await page.keyboard.up("Space");
-    await expect(page.getByRole("button", { name: "Повторить" })).toBeVisible();
-    await expect(page.getByText("I like to practice English")).toHaveCount(0);
-    await page.getByRole("button", { name: "Повторить" }).click();
-    await expect(page.getByText("I like to practice English")).toHaveCount(1);
-    await expect(page.getByText("That sounds great!")).toHaveCount(1);
-    expect(posts).toHaveLength(2);
-    const audio = await readFile(wav);
-    expect(posts[0].indexOf(audio)).toBeGreaterThanOrEqual(0);
-    expect(posts[1].indexOf(audio)).toBeGreaterThanOrEqual(0);
-    expect(posts[0].subarray(posts[0].indexOf(audio)).indexOf(audio)).toBe(0);
+    const sendRecording = async () => {
+      await page.locator(".conversation").click();
+      await page.keyboard.down("Space");
+      await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+      await page.keyboard.up("Space");
+    };
+    const transcript = page.getByText("I like to practice English", { exact: true });
+    const firstReply = page.getByText("That sounds great!", { exact: true });
+    await sendRecording();
+    await expect(firstReply).toBeVisible();
+    await sendRecording();
+    const retry = page.getByRole("button", { name: "Повторить" });
+    await expect(retry).toBeVisible();
+    await expect(transcript).toHaveCount(1);
+    await expect(firstReply).toBeVisible();
+    await retry.click();
+    // The Go fake only accepts the retry if the audio digest and parsed history match.
+    await expect(page.getByText("I remember your English practice.", { exact: true })).toHaveCount(1);
+    await expect(transcript).toHaveCount(2);
+    await expect(firstReply).toHaveCount(1);
+    expect(statuses).toEqual([200, 504, 200]);
   } finally {
-    delete process.env.BUDDY_E2E_FAIL_FIRST;
+    delete process.env.BUDDY_E2E_RETRY_SECOND;
     await closeBuddy(app, "SD-007");
     await stopProcess(server);
     await rm(scratch, { recursive: true, force: true });

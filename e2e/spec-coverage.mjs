@@ -1,11 +1,18 @@
 #!/usr/bin/env node
-import { readdir, readFile } from 'node:fs/promises';
+import { glob, readdir, readFile } from 'node:fs/promises';
 import { resolve, relative, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const projectRoot = resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
-const scenarioPattern = /\[(SD-\d+)\]/g;
-const defaultSpecPath = join(projectRoot, 'openspec/changes/buddy-dialogue-mvp/specs/spoken-dialogue/spec.md');
+const scenarioPattern = /\[([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+)\]/g;
+export async function resolveSpec(root = projectRoot) {
+  const candidates = [];
+  for await (const path of glob(['openspec/specs/**/spec.md', 'openspec/changes/*/specs/**/spec.md'], {
+    cwd: root, exclude: ['openspec/changes/archive/**'],
+  })) candidates.push(join(root, path));
+  if (candidates.length === 1) return candidates[0];
+  throw new Error(candidates.length ? 'Multiple specs found; select one with --spec PATH.' : 'No active or main specification found.');
+}
 const defaultE2ePath = join(projectRoot, 'e2e');
 
 function idsFrom(text) {
@@ -48,7 +55,8 @@ async function collectE2eFiles(path) {
   return files;
 }
 
-export async function run(specPath = defaultSpecPath, e2ePath = defaultE2ePath) {
+export async function run(specPath, e2ePath = defaultE2ePath) {
+  specPath ??= await resolveSpec();
   const specText = await readFile(resolve(specPath), 'utf8');
   const files = await collectE2eFiles(e2ePath);
   const e2eText = (await Promise.all(files.map((file) => readFile(file, 'utf8')))).join('\n');
@@ -65,9 +73,9 @@ function option(args, name, fallback) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  const specPath = option(process.argv.slice(2), '--spec', defaultSpecPath);
+  const specPath = option(process.argv.slice(2), '--spec', undefined);
   const e2ePath = option(process.argv.slice(2), '--e2e', defaultE2ePath);
-  if (!specPath || !e2ePath) throw new Error('Usage: node e2e/spec-coverage.mjs [--spec PATH] [--e2e PATH]');
+  if ((process.argv.includes('--spec') && !specPath) || !e2ePath) throw new Error('Usage: node e2e/spec-coverage.mjs [--spec PATH] [--e2e PATH]');
   run(specPath, e2ePath)
     .then(({ specPath: source, e2eFiles }) => console.log(`Specification coverage OK: ${source} (${e2eFiles.length} E2E files)`))
     .catch((error) => { console.error(error.message); process.exitCode = 1; });

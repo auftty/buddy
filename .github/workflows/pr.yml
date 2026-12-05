@@ -1,109 +1,90 @@
-name: PR checks
+name: Buddy CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: buddy-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  spec:
-    name: Specification coverage
-    runs-on: ubuntu-latest
-    defaults:
-      run:
+  check:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            e2e/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/ms-playwright
+          key: buddy-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/package-lock.json', 'e2e/package-lock.json') }}
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth libgtk-3-0 libnss3 libasound2 libgbm1 libxss1 libxtst6 libnotify4 libsecret-1-0 libcups2
+      - name: Check Go backend (offline)
+        working-directory: server
+        run: |
+          go vet ./...
+          go test -timeout 60s ./...
+          go test -tags e2e -timeout 60s ./...
+      - name: Install locked dependencies
+        run: |
+          npm ci --prefix desktop
+          npm ci --prefix e2e
+      - name: Check specification coverage
         working-directory: e2e
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: e2e/package-lock.json
-      - run: npm ci
-      - run: npm run check:spec
-
-  e2e:
-    name: E2E (Linux Xvfb)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            desktop/package-lock.json
-            e2e/package-lock.json
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.25.x"
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/electron
-            ~/.cache/electron-builder
-          key: electron-${{ runner.os }}-${{ hashFiles('desktop/package-lock.json') }}
-          restore-keys: electron-${{ runner.os }}-
-      - name: Install dependencies
         run: |
-          npm ci --prefix desktop
-          npm ci --prefix e2e
-          npx --prefix e2e playwright install --with-deps
-      - name: Build desktop
-        run: npm run build --prefix desktop
-      - name: Run E2E without slowing
-        run: xvfb-run -a npm test --prefix e2e
-
-  e2e-video:
-    name: E2E demo video (SD-001-SD-008)
-    runs-on: ubuntu-latest
-    needs: e2e
-    if: ${{ always() && needs.e2e.result == 'success' }}
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            desktop/package-lock.json
-            e2e/package-lock.json
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.25.x"
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/electron
-            ~/.cache/electron-builder
-          key: electron-${{ runner.os }}-${{ hashFiles('desktop/package-lock.json') }}
-          restore-keys: electron-${{ runner.os }}-
-      - name: Install dependencies
+          node --test spec-coverage.test.mjs
+          npm run check:spec
+      - name: Build and verify Electron
+        working-directory: desktop
         run: |
-          npm ci --prefix desktop
-          npm ci --prefix e2e
-          npx --prefix e2e playwright install --with-deps
-      - name: Build desktop
-        run: npm run build --prefix desktop
-      - name: Run annotated E2E demo
+          npm run build
+          npm run test:policy
+      - name: Run E2E under Xvfb
+        working-directory: e2e
+        run: xvfb-run -a npm test
+      - name: Record PR demo videos
+        if: github.event_name == 'pull_request'
+        working-directory: e2e
         env:
-          BUDDY_E2E_DEMO: "1"
-          BUDDY_E2E_VIDEO_DIR: ${{ github.workspace }}/e2e/test-results/video
-        run: xvfb-run -a npm test --prefix e2e -- --grep '\[SD-'
-      - name: Upload SD-001-SD-008 video
-        id: upload-video
-        if: always()
+          BUDDY_E2E_DEMO: '1'
+          BUDDY_E2E_VIDEO_DIR: ${{ runner.temp }}/buddy-video
+        run: |
+          npx --no-install playwright install ffmpeg
+          xvfb-run -a npm test -- --grep '\[SD-'
+      - name: Upload videos
+        if: github.event_name == 'pull_request'
+        id: videos
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-video-SD-001-SD-002-SD-003-SD-004-SD-005-SD-006-SD-007-SD-008
-          path: e2e/test-results/video
+          name: buddy-e2e-videos
+          path: ${{ runner.temp }}/buddy-video/e2e-SD-*.webm
           if-no-files-found: error
-      - name: Publish video link
-        if: always() && steps.upload-video.outputs.artifact-id != ''
-        run: |
-          echo '### E2E demo video' >> "$GITHUB_STEP_SUMMARY"
-          echo '[Download SD-001–SD-008 video artifact](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/${{ steps.upload-video.outputs.artifact-id }})' >> "$GITHUB_STEP_SUMMARY"
+          retention-days: 7
+      - name: Link videos in job summary
+        if: steps.videos.outputs.artifact-url != ''
+        env:
+          ARTIFACT_URL: ${{ steps.videos.outputs.artifact-url }}
+        run: echo "[Скачать видеозаписи E2E]($ARTIFACT_URL)" >> "$GITHUB_STEP_SUMMARY"

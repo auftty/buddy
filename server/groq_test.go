@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +23,28 @@ func testGroq(t *testing.T, handler http.Handler) *Groq {
 	return &Groq{apiKey: "dummy-key", baseURL: srv.URL + "/openai/v1", client: srv.Client(), deadline: time.Second}
 }
 
+func audioFixture(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile("testdata/" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestDigitalSilenceSkipsGroq(t *testing.T) {
+	client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("silent audio reached the provider")
+	}))
+	rr := httptest.NewRecorder()
+	newTurnHandler(client).ServeHTTP(rr, turnRequest(t, audioFixture(t, "digital-silence.webm"), `[]`, "multipart/form-data"))
+	if rr.Code != 422 || !strings.Contains(rr.Body.String(), `"code":"empty_transcript"`) {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestGroqTranscribeContract(t *testing.T) {
-	audio := []byte{0, 1, 2, 3}
+	audio := audioFixture(t, "electron-synthetic.webm")
 	client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/openai/v1/audio/transcriptions" || r.Header.Get("Authorization") != "Bearer dummy-key" {
 			t.Errorf("request = %s %s auth=%q", r.Method, r.URL, r.Header.Get("Authorization"))
@@ -45,6 +66,9 @@ func TestGroqTranscribeContract(t *testing.T) {
 		if !bytes.Equal(got, audio) || form.File["file"][0].Filename != "turn.webm" {
 			t.Errorf("file = %q name=%q", got, form.File["file"][0].Filename)
 		}
+		if v := form.Value["response_format"]; len(v) != 1 || v[0] != "verbose_json" {
+			t.Errorf("response format = %v", v)
+		}
 		if form.Value["model"][0] != transcriptionModel {
 			t.Errorf("model = %q", form.Value["model"][0])
 		}
@@ -54,6 +78,52 @@ func TestGroqTranscribeContract(t *testing.T) {
 	got, err := client.Transcribe(context.Background(), audio)
 	if err != nil || got != "hello" {
 		t.Fatalf("Transcribe = %q, %v", got, err)
+	}
+}
+
+func TestTurnGroqTranscriptionOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name, upstream string
+		wantStatus     int
+	}{
+		{"missing text", `{}`, 502},
+		{"null text", `{"text":null}`, 502},
+		{"empty text", `{"text":""}`, 422},
+		{"blank text", `{"text":"  "}`, 422},
+		{"no speech in any segment", `{"text":"Thank you","segments":[{"no_speech_prob":0.94},{"no_speech_prob":0.89}]}`, 422},
+		{"spoken short phrase", `{"text":"Thank you","segments":[{"no_speech_prob":0.98},{"no_speech_prob":0.02}]}`, 200},
+		{"unknown confidence", `{"text":"Thank you","segments":[{}]}`, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var chatCalls int
+			client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/openai/v1/audio/transcriptions" {
+					io.WriteString(w, tc.upstream)
+					return
+				}
+				chatCalls++
+				io.WriteString(w, `{"choices":[{"message":{"content":"You're welcome!"}}]}`)
+			}))
+			rr := httptest.NewRecorder()
+			newTurnHandler(client).ServeHTTP(rr, turnRequest(t, audioFixture(t, "electron-synthetic.webm"), `[]`, "multipart/form-data"))
+			if rr.Code != tc.wantStatus {
+				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+			}
+			switch tc.wantStatus {
+			case 200:
+				if chatCalls != 1 || !strings.Contains(rr.Body.String(), `"transcript":"Thank you"`) {
+					t.Fatalf("calls=%d body=%s", chatCalls, rr.Body.String())
+				}
+			case 422:
+				if chatCalls != 0 || !strings.Contains(rr.Body.String(), `"code":"empty_transcript"`) {
+					t.Fatalf("calls=%d body=%s", chatCalls, rr.Body.String())
+				}
+			case 502:
+				if chatCalls != 0 {
+					t.Fatalf("unexpected chat calls=%d", chatCalls)
+				}
+			}
+		})
 	}
 }
 
@@ -106,7 +176,7 @@ func TestGroqErrorsAndNoRetry(t *testing.T) {
 				w.WriteHeader(tc.status)
 				io.WriteString(w, tc.body)
 			}))
-			_, err := client.Transcribe(context.Background(), []byte("x"))
+			_, err := client.Transcribe(context.Background(), audioFixture(t, "electron-synthetic.webm"))
 			if !errors.Is(err, tc.want) || calls != 1 {
 				t.Fatalf("error=%v calls=%d", err, calls)
 			}
@@ -127,7 +197,7 @@ func TestGroqDeadline(t *testing.T) {
 	}))
 	defer close(released)
 	client.deadline = 10 * time.Millisecond
-	_, err := client.Transcribe(context.Background(), []byte("x"))
+	_, err := client.Transcribe(context.Background(), audioFixture(t, "electron-synthetic.webm"))
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("error = %v, want deadline", err)
 	}

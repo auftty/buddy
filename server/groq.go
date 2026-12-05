@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -53,7 +54,49 @@ func NewGroqAt(apiKey, baseURL string) *Groq {
 	}
 }
 
+// PCM is streamed, not buffered. A single nonzero 16-bit sample is sufficient:
+// this is a digital silence check, not a loudness gate for quiet speakers.
+type pcmProbe struct{ hasSamples, hasSignal bool }
+
+func (p *pcmProbe) Write(b []byte) (int, error) {
+	if len(b) != 0 {
+		p.hasSamples = true
+		if !p.hasSignal {
+			p.hasSignal = len(bytes.Trim(b, "\x00")) != 0
+		}
+	}
+	return len(b), nil
+}
+
+func checkDigitalSilence(ctx context.Context, audio []byte) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "pipe", "-f", "matroska", "-codec_whitelist", "opus", "-threads", "1", "-i", "pipe:0", "-map", "0:a:0", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1")
+	var pcm pcmProbe
+	cmd.Stdin, cmd.Stdout = bytes.NewReader(audio), &pcm
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		var invalid *exec.ExitError
+		if errors.As(err, &invalid) {
+			return false, errInvalidAudio
+		}
+		return false, ErrGroqUpstream
+	}
+	if !pcm.hasSamples {
+		return false, errInvalidAudio
+	}
+	return !pcm.hasSignal, nil
+}
+
+var errInvalidAudio = errors.New("invalid audio")
+
 func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
+	silent, err := checkDigitalSilence(ctx, audio)
+	if err != nil || silent {
+		return "", err
+	}
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	file, err := writer.CreateFormFile("file", "turn.webm")
@@ -66,6 +109,9 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	if err := writer.WriteField("model", transcriptionModel); err != nil {
 		return "", fmt.Errorf("write model form: %w", err)
 	}
+	if err := writer.WriteField("response_format", "verbose_json"); err != nil {
+		return "", fmt.Errorf("write response format: %w", err)
+	}
 	if err := writer.Close(); err != nil {
 		return "", fmt.Errorf("close audio form: %w", err)
 	}
@@ -77,15 +123,29 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	defer cancel()
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	var response struct {
-		Text string `json:"text"`
+		Text     *string `json:"text"`
+		Segments []struct {
+			NoSpeechProb *float64 `json:"no_speech_prob"`
+		} `json:"segments"`
 	}
 	if err := g.doJSON(req, &response); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(response.Text) == "" {
+	if response.Text == nil {
 		return "", ErrGroqResponse
 	}
-	return response.Text, nil
+	// Never discard a turn just because of its wording. Require acoustic
+	// evidence of silence in every segment before suppressing nonempty text.
+	const noSpeechThreshold = 0.6
+	for _, segment := range response.Segments {
+		if segment.NoSpeechProb == nil || *segment.NoSpeechProb < noSpeechThreshold {
+			return strings.TrimSpace(*response.Text), nil
+		}
+	}
+	if len(response.Segments) > 0 {
+		return "", nil
+	}
+	return strings.TrimSpace(*response.Text), nil
 }
 
 func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string) (string, error) {

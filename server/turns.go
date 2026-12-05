@@ -54,9 +54,6 @@ func newTurnHandler(ai TurnAI) http.Handler {
 			return
 		}
 		transcript = strings.TrimSpace(transcript)
-		if isSilenceTranscript(transcript) {
-			transcript = ""
-		}
 		if transcript == "" {
 			writeTurnError(w, turnError{"empty_transcript", http.StatusUnprocessableEntity})
 			return
@@ -164,17 +161,10 @@ func validHistory(history []DialogueMessage) bool {
 	return true
 }
 
-func isSilenceTranscript(transcript string) bool {
-	switch strings.ToLower(strings.TrimSpace(strings.Trim(transcript, ".!?"))) {
-	case "thank you", "thanks for watching", "you":
-		return true
-	default:
-		return false
-	}
-}
-
 func mapAIError(err error) turnError {
 	switch {
+	case errors.Is(err, errInvalidAudio):
+		return turnError{"unsupported_audio", http.StatusUnsupportedMediaType}
 	case errors.Is(err, ErrGroqRateLimit):
 		return turnError{"rate_limited", http.StatusTooManyRequests}
 	case errors.Is(err, context.DeadlineExceeded):

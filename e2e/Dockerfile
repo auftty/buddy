@@ -40,7 +40,7 @@ COPY desktop desktop
 COPY e2e e2e
 COPY server server
 COPY openspec openspec
-COPY PRODUCT.md product-brief.md README.md .gitignore ./
+COPY PRODUCT.md README.md .gitignore ./
 
 RUN npm run build --prefix desktop
 
