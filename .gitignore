@@ -7,3 +7,4 @@ e2e/node_modules/
 desktop/.next/
 desktop/out/
 desktop/dist/
+node_modules/
