@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ type fakeAI struct {
 	audio             []byte
 	history           []DialogueMessage
 	speechMode        SpeechMode
+	companion         CompanionID
 	transcript, reply string
 	calls             []string
 	err               error
@@ -27,10 +29,11 @@ func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
 	f.audio = append([]byte(nil), audio...)
 	return f.transcript, f.err
 }
-func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string, speechMode SpeechMode) (string, error) {
+func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string, speechMode SpeechMode, companion CompanionID) (string, error) {
 	f.calls = append(f.calls, "reply")
 	f.history = append([]DialogueMessage(nil), history...)
 	f.speechMode = speechMode
+	f.companion = companion
 	if f.err != nil {
 		return "", f.err
 	}
@@ -141,16 +144,21 @@ func TestTranscriptionRejectsMalformedRequestBeforeAI(t *testing.T) {
 }
 
 func TestReplySuccessIsolationAndHistory(t *testing.T) {
-	fake := &fakeAI{transcript: "Thank you", reply: " You're welcome! "}
-	rr := httptest.NewRecorder()
-	newReplyHandler(fake).ServeHTTP(rr, replyRequest(`{"history":[{"role":"user","text":"Earlier"},{"role":"buddy","text":"Tell me more"}],"transcript":" Thank you ","speech_mode":"advanced"}`))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
-	}
-	var got map[string]string
-	json.Unmarshal(rr.Body.Bytes(), &got)
-	if got["reply"] != "You're welcome!" || len(got) != 1 || len(fake.calls) != 1 || fake.calls[0] != "reply" || fake.speechMode != SpeechModeAdvanced || len(fake.history) != 2 {
-		t.Fatalf("response=%v fake=%+v", got, fake)
+	for _, companion := range []CompanionID{CompanionAlice, CompanionBob} {
+		t.Run(string(companion), func(t *testing.T) {
+			fake := &fakeAI{transcript: "Thank you", reply: " You're welcome! "}
+			rr := httptest.NewRecorder()
+			body := fmt.Sprintf(`{"history":[{"role":"user","text":"Earlier"},{"role":"buddy","text":"Tell me more"}],"transcript":" Thank you ","speech_mode":"advanced","companion":%q}`, companion)
+			newReplyHandler(fake).ServeHTTP(rr, replyRequest(body))
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+			}
+			var got map[string]string
+			json.Unmarshal(rr.Body.Bytes(), &got)
+			if got["reply"] != "You're welcome!" || len(got) != 1 || len(fake.calls) != 1 || fake.calls[0] != "reply" || fake.speechMode != SpeechModeAdvanced || fake.companion != companion || len(fake.history) != 2 {
+				t.Fatalf("response=%v fake=%+v", got, fake)
+			}
+		})
 	}
 }
 
@@ -159,9 +167,11 @@ func TestReplyRejectsInvalidInputBeforeAI(t *testing.T) {
 		name, body string
 	}{
 		{name: "malformed", body: `{`},
-		{name: "bad history", body: `{"history":[{"role":"buddy","text":"Out of order"}],"transcript":"Hello","speech_mode":"simple"}`},
-		{name: "empty transcript", body: `{"history":[],"transcript":"  ","speech_mode":"simple"}`},
-		{name: "bad mode", body: `{"history":[],"transcript":"Hello","speech_mode":"formal"}`},
+		{name: "bad history", body: `{"history":[{"role":"buddy","text":"Out of order"}],"transcript":"Hello","speech_mode":"simple","companion":"alice"}`},
+		{name: "empty transcript", body: `{"history":[],"transcript":"  ","speech_mode":"simple","companion":"alice"}`},
+		{name: "bad mode", body: `{"history":[],"transcript":"Hello","speech_mode":"formal","companion":"alice"}`},
+		{name: "missing companion", body: `{"history":[],"transcript":"Hello","speech_mode":"simple"}`},
+		{name: "unknown companion", body: `{"history":[],"transcript":"Hello","speech_mode":"simple","companion":"charlie"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeAI{transcript: "Hello", reply: "Hi"}
@@ -177,7 +187,7 @@ func TestReplyRejectsInvalidInputBeforeAI(t *testing.T) {
 func TestReplyFailureDoesNotTranscribe(t *testing.T) {
 	fake := &fakeAI{transcript: "Hello", err: context.DeadlineExceeded}
 	rr := httptest.NewRecorder()
-	newReplyHandler(fake).ServeHTTP(rr, replyRequest(`{"history":[],"transcript":"Hello","speech_mode":"simple"}`))
+	newReplyHandler(fake).ServeHTTP(rr, replyRequest(`{"history":[],"transcript":"Hello","speech_mode":"simple","companion":"alice"}`))
 	var got map[string]string
 	json.Unmarshal(rr.Body.Bytes(), &got)
 	if rr.Code != http.StatusGatewayTimeout || got["code"] != "timeout" || len(fake.calls) != 1 || fake.calls[0] != "reply" {

@@ -484,6 +484,106 @@ test("[SD-012] hides the starter while recording, waiting, and after the reply",
   }
 });
 
+test("[SD-044] shows distinct companion cards with Alice selected by default", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    const cards = page.locator(".companion-option");
+    await expect(cards).toHaveCount(2);
+    await expect(cards.filter({ hasText: "Алиса" })).toHaveAttribute("aria-pressed", "true");
+    await expect(cards.filter({ hasText: "Боб" })).toHaveAttribute("aria-pressed", "false");
+    const descriptions = await cards.locator("small").allTextContents();
+    expect(descriptions.every((description) => description.length > 0)).toBe(true);
+    expect(new Set(descriptions).size).toBe(2);
+    await expect(cards.locator("img")).toHaveCount(2);
+    expect(await cards.locator("img").evaluateAll((images) => images.map((image) => image.getAttribute("src")))).toEqual([
+      "/companions/alice.svg",
+      "/companions/bob.svg",
+    ]);
+    await expect(page.getByRole("button", { name: "Записать", exact: true })).toBeEnabled();
+  } finally {
+    await closeBuddy(app, "SD-044");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-045] uses Bob for the first reply when selected", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await page.locator('.companion-option[data-companion="bob"]').click();
+    await completeVoiceTurn(page);
+    const reply = page.locator('.message.buddy[data-companion="bob"]');
+    await expect(reply).toHaveCount(1);
+    await expect(reply.locator(".label")).toHaveText("Боб");
+    await expect(reply.locator(".message-avatar")).toHaveAttribute("src", "/companions/bob.svg");
+    await expect(reply).toContainText("Bob is ready to talk about that.");
+  } finally {
+    await closeBuddy(app, "SD-045");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-046] switches companions without rewriting history or a delayed reply", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await completeVoiceTurn(page);
+    await page.locator('.companion-option[data-companion="bob"]').click();
+    let releaseReply: () => void = () => {};
+    const replyGate = new Promise<void>((resolveGate) => { releaseReply = resolveGate; });
+    await page.route("**/v1/replies", async (route) => {
+      await replyGate;
+      await route.continue();
+    });
+    const secondRequest = page.waitForRequest((request) => request.url().endsWith("/v1/replies"));
+    await page.getByRole("button", { name: "Записать", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    await page.waitForTimeout(150);
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    const request = await secondRequest;
+    expect(request.postDataJSON()).toEqual({
+      history: [
+        { role: "user", text: "I like to practice English" },
+        { role: "buddy", text: "That sounds great!" },
+      ],
+      transcript: "I like to practice English",
+      speech_mode: "simple",
+      companion: "bob",
+    });
+    await page.locator('.companion-option[data-companion="alice"]').click();
+    const response = page.waitForResponse((value) => value.url().endsWith("/v1/replies") && value.status() === 200);
+    releaseReply();
+    await response;
+    const replies = page.locator(".message.buddy");
+    await expect(replies).toHaveCount(2);
+    await expect(replies.nth(0)).toHaveAttribute("data-companion", "alice");
+    await expect(replies.nth(0).locator(".label")).toHaveText("Алиса");
+    await expect(replies.nth(0).locator(".message-avatar")).toHaveAttribute("src", "/companions/alice.svg");
+    await expect(replies.nth(1)).toHaveAttribute("data-companion", "bob");
+    await expect(replies.nth(1).locator(".label")).toHaveText("Боб");
+    await expect(page.locator('.companion-option[data-companion="alice"]')).toHaveAttribute("aria-pressed", "true");
+  } finally {
+    await closeBuddy(app, "SD-046");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
 test("[SD-001][SD-002][SD-005] sends one voice turn after Space keyup through Go", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server: ChildProcess | undefined;
@@ -835,6 +935,7 @@ test("[SD-016][SD-017][SD-018] exports only the ordered messages of the open con
     expect((await saveDialogState(app)).calls).toBe(0);
 
     await completeVoiceTurn(page);
+    await page.locator('.companion-option[data-companion="bob"]').click();
     await completeVoiceTurn(page);
     await expect(exportButton).toBeVisible();
 
@@ -868,9 +969,9 @@ test("[SD-016][SD-017][SD-018] exports only the ordered messages of the open con
     const markdown = await readFile(filePath, "utf8");
     expect(markdown).toBe("# Разговор с Buddy\n\n"
       + "## Вы\n\nI like to practice English\n\n"
-      + "## Buddy\n\nThat sounds great!\n\n"
+      + "## Алиса\n\nThat sounds great!\n\n"
       + "## Вы\n\nI like to practice English\n\n"
-      + "## Buddy\n\nI remember your English practice.\n\n"
+      + "## Боб\n\nBob is ready to talk about that.\n\n"
       + "## Вы\n\nI like to practice English\n");
     expect(markdown).not.toContain("What is your favorite way to spend a weekend?");
     expect(markdown).not.toContain("Buddy готовит ответ");
@@ -946,7 +1047,7 @@ test("[SD-019] excludes the previous conversation after starting a new one", asy
     const markdown = await readFile(filePath, "utf8");
     expect(markdown).toBe("# Разговор с Buddy\n\n"
       + "## Вы\n\nI like to practice English\n\n"
-      + "## Buddy\n\nThat sounds great!\n");
+      + "## Алиса\n\nThat sounds great!\n");
     expect(markdown).not.toContain("I remember your English practice.");
   } finally {
     await closeBuddy(app, "SD-019");
@@ -1002,6 +1103,38 @@ test("[SD-036] retries with the original speech mode after the selection changes
   } finally {
     delete process.env.BUDDY_E2E_RETRY_SECOND;
     await closeBuddy(app, "SD-036");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-047] retries with Alice after Bob becomes the current selection", async () => {
+  process.env.BUDDY_E2E_RETRY_SECOND = "1";
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await completeVoiceTurn(page);
+    await page.locator(".conversation").click();
+    await page.keyboard.down("Space");
+    await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    await page.waitForTimeout(150);
+    await page.keyboard.up("Space");
+    await expect(page.getByRole("button", { name: "Повторить", exact: true })).toBeVisible();
+    await page.locator('.companion-option[data-companion="bob"]').click();
+    await page.getByRole("button", { name: "Повторить", exact: true }).click();
+    const retriedReply = page.locator('.message.buddy[data-companion="alice"]').last();
+    await expect(retriedReply).toContainText("I remember your English practice.");
+    await expect(retriedReply.locator(".label")).toHaveText("Алиса");
+    await expect(retriedReply.locator(".message-avatar")).toHaveAttribute("src", "/companions/alice.svg");
+    await expect(page.locator('.companion-option[data-companion="bob"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".message.buddy")).toHaveCount(2);
+  } finally {
+    delete process.env.BUDDY_E2E_RETRY_SECOND;
+    await closeBuddy(app, "SD-047");
     await stopProcess(server);
     await rm(scratch, { recursive: true, force: true });
   }

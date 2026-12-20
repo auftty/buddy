@@ -21,15 +21,18 @@ const (
 )
 
 type SpeechMode string
+type CompanionID string
 
 const (
-	SpeechModeSimple   SpeechMode = "simple"
-	SpeechModeAdvanced SpeechMode = "advanced"
+	SpeechModeSimple   SpeechMode  = "simple"
+	SpeechModeAdvanced SpeechMode  = "advanced"
+	CompanionAlice     CompanionID = "alice"
+	CompanionBob       CompanionID = "bob"
 )
 
 type TurnAI interface {
 	Transcribe(context.Context, []byte) (string, error)
-	Reply(context.Context, []DialogueMessage, string, SpeechMode) (string, error)
+	Reply(context.Context, []DialogueMessage, string, SpeechMode, CompanionID) (string, error)
 }
 
 type turnHistoryObserver interface {
@@ -77,7 +80,7 @@ func newTranscriptionHandler(ai TurnAI) http.Handler {
 
 func newReplyHandler(ai TurnAI) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		history, transcript, speechMode, err := parseReply(r)
+		history, transcript, speechMode, companion, err := parseReply(r)
 		if err != nil {
 			writeTurnError(w, err)
 			return
@@ -86,7 +89,7 @@ func newReplyHandler(ai TurnAI) http.Handler {
 			writeTurnError(w, turnError{"upstream_error", http.StatusBadGateway})
 			return
 		}
-		reply, err := ai.Reply(r.Context(), history, transcript, speechMode)
+		reply, err := ai.Reply(r.Context(), history, transcript, speechMode, companion)
 		if err != nil {
 			writeTurnError(w, mapAIError(err))
 			return
@@ -106,28 +109,29 @@ func newReplyHandler(ai TurnAI) http.Handler {
 	})
 }
 
-func parseReply(r *http.Request) ([]DialogueMessage, string, SpeechMode, error) {
+func parseReply(r *http.Request) ([]DialogueMessage, string, SpeechMode, CompanionID, error) {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
-		return nil, "", "", turnError{"invalid_request", http.StatusBadRequest}
+		return nil, "", "", "", turnError{"invalid_request", http.StatusBadRequest}
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxTurnBody+1))
 	if err != nil || len(body) > maxTurnBody {
-		return nil, "", "", turnError{"invalid_request", http.StatusBadRequest}
+		return nil, "", "", "", turnError{"invalid_request", http.StatusBadRequest}
 	}
 	var input struct {
 		History    []DialogueMessage `json:"history"`
 		Transcript string            `json:"transcript"`
 		SpeechMode SpeechMode        `json:"speech_mode"`
+		Companion  CompanionID       `json:"companion"`
 	}
 	if json.Unmarshal(body, &input) != nil {
-		return nil, "", "", turnError{"invalid_request", http.StatusBadRequest}
+		return nil, "", "", "", turnError{"invalid_request", http.StatusBadRequest}
 	}
 	input.Transcript = strings.TrimSpace(input.Transcript)
-	if !validHistory(input.History) || input.Transcript == "" || len(input.Transcript) > maxTranscript || input.SpeechMode != SpeechModeSimple && input.SpeechMode != SpeechModeAdvanced {
-		return nil, "", "", turnError{"invalid_request", http.StatusBadRequest}
+	if !validHistory(input.History) || input.Transcript == "" || len(input.Transcript) > maxTranscript || input.SpeechMode != SpeechModeSimple && input.SpeechMode != SpeechModeAdvanced || input.Companion != CompanionAlice && input.Companion != CompanionBob {
+		return nil, "", "", "", turnError{"invalid_request", http.StatusBadRequest}
 	}
-	return input.History, input.Transcript, input.SpeechMode, nil
+	return input.History, input.Transcript, input.SpeechMode, input.Companion, nil
 }
 
 func parseTranscription(r *http.Request) ([]byte, error) {

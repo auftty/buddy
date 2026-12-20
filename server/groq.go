@@ -148,7 +148,12 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	return strings.TrimSpace(*response.Text), nil
 }
 
-func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string, speechMode SpeechMode) (string, error) {
+var companionPrompts = map[CompanionID]string{
+	CompanionAlice: "You are Alice, a warm and curious conversational partner who enjoys hearing about everyday experiences, travel, and the person's feelings. Ask encouraging, open-ended questions.",
+	CompanionBob:   "You are Bob, a calm conversational partner with a light, friendly sense of irony who enjoys films and technology. Ask thoughtful questions with a relaxed, understated tone.",
+}
+
+func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string, speechMode SpeechMode, companion CompanionID) (string, error) {
 	type chatMessage struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
@@ -157,7 +162,7 @@ func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript 
 	if speechMode == SpeechModeAdvanced {
 		modeInstruction = "Use richer and more varied English vocabulary while staying natural and concise."
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English on the same topic. Do not correct or explain the user's English; reply briefly with a conversational question or comment. " + modeInstruction}}
+	messages := []chatMessage{{Role: "system", Content: companionPrompts[companion] + " Continue the conversation naturally in English on the same topic. Do not correct or explain the user's English; reply briefly with a conversational question or comment. " + modeInstruction}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {

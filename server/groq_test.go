@@ -129,13 +129,17 @@ func TestGroqTranscriptionOutcome(t *testing.T) {
 
 func TestGroqReplyContract(t *testing.T) {
 	for _, tc := range []struct {
+		companion       CompanionID
+		identity        string
 		mode            SpeechMode
 		modeInstruction string
 	}{
-		{SpeechModeSimple, "short phrases and everyday English vocabulary"},
-		{SpeechModeAdvanced, "richer and more varied English vocabulary"},
+		{CompanionAlice, "You are Alice", SpeechModeSimple, "short phrases and everyday English vocabulary"},
+		{CompanionAlice, "You are Alice", SpeechModeAdvanced, "richer and more varied English vocabulary"},
+		{CompanionBob, "You are Bob", SpeechModeSimple, "short phrases and everyday English vocabulary"},
+		{CompanionBob, "You are Bob", SpeechModeAdvanced, "richer and more varied English vocabulary"},
 	} {
-		t.Run(string(tc.mode), func(t *testing.T) {
+		t.Run(string(tc.companion)+"/"+string(tc.mode), func(t *testing.T) {
 			client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/openai/v1/chat/completions" {
 					t.Errorf("path = %q", r.URL.Path)
@@ -154,18 +158,23 @@ func TestGroqReplyContract(t *testing.T) {
 					t.Errorf("payload = %+v", payload)
 				}
 				wantRoles := []string{"system", "user", "assistant", "user"}
+				wantContent := []string{"", "I cook.", "What do you cook?", "Pasta."}
 				for i, want := range wantRoles {
 					if payload.Messages[i].Role != want {
 						t.Errorf("role %d = %q", i, payload.Messages[i].Role)
 					}
+					if i > 0 && payload.Messages[i].Content != wantContent[i] {
+						t.Errorf("content %d = %q", i, payload.Messages[i].Content)
+					}
 				}
-				if !strings.Contains(payload.Messages[0].Content, tc.modeInstruction) || !strings.Contains(payload.Messages[0].Content, "Do not correct or explain") {
-					t.Errorf("system prompt = %q", payload.Messages[0].Content)
+				systemPrompt := payload.Messages[0].Content
+				if !strings.Contains(systemPrompt, tc.identity) || !strings.Contains(systemPrompt, tc.modeInstruction) || !strings.Contains(systemPrompt, "Do not correct or explain") || !strings.Contains(systemPrompt, "in English") {
+					t.Errorf("system prompt = %q", systemPrompt)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				io.WriteString(w, `{"choices":[{"message":{"content":"Nice!"}}]}`)
 			}))
-			got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.", tc.mode)
+			got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.", tc.mode, tc.companion)
 			if err != nil || got != "Nice!" {
 				t.Fatalf("Reply = %q, %v", got, err)
 			}

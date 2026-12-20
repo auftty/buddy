@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-labelledby="title">
+  <title id="title">Алиса</title>
+  <rect width="96" height="96" rx="28" fill="#f4d8ce"/>
+  <circle cx="48" cy="43" r="25" fill="#ba685d"/>
+  <circle cx="48" cy="47" r="19" fill="#ffe8d8"/>
+  <path d="M27 41c2-19 34-30 43-5-13-9-29-7-43 5Z" fill="#824f51"/>
+  <circle cx="41" cy="46" r="2" fill="#3c3535"/>
+  <circle cx="55" cy="46" r="2" fill="#3c3535"/>
+  <path d="M42 56c4 3 8 3 12 0" fill="none" stroke="#9f5755" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M20 96c1-22 12-31 28-31s27 9 28 31" fill="#3e5b4b"/>
+</svg>

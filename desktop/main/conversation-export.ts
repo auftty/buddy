@@ -2,10 +2,9 @@ import type { SaveDialogOptions } from 'electron';
 
 import { isTrustedNavigation } from './permission-policy';
 
-export type ConversationMessage = {
-  role: 'user' | 'buddy';
-  text: string;
-};
+export type ConversationMessage =
+  | { role: 'user'; text: string }
+  | { role: 'buddy'; text: string; companion: 'alice' | 'bob' };
 
 export type ConversationExportResult = { status: 'saved' | 'cancelled' };
 
@@ -33,15 +32,18 @@ export function parseConversationMessages(payload: unknown): ConversationMessage
     typeof message === 'object' && message !== null
     && (message.role === 'user' || message.role === 'buddy')
     && typeof message.text === 'string'
+    && (message.role === 'user' || message.companion === 'alice' || message.companion === 'bob')
   ))) {
     throw new Error('Invalid conversation payload');
   }
-  return payload.map((message) => ({ role: message.role, text: message.text }));
+  return payload.map((message) => (message.role === 'user'
+    ? { role: message.role, text: message.text }
+    : { role: message.role, text: message.text, companion: message.companion }));
 }
 
 export function conversationToMarkdown(messages: readonly ConversationMessage[]): string {
   const turns = messages.map((message) => (
-    `## ${message.role === 'user' ? 'Вы' : 'Buddy'}\n\n${message.text}`
+    `## ${message.role === 'user' ? 'Вы' : message.companion === 'alice' ? 'Алиса' : 'Боб'}\n\n${message.text}`
   ));
   return `# Разговор с Buddy\n\n${turns.join('\n\n')}\n`;
 }

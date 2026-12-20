@@ -12,13 +12,17 @@ import { BUDDY_ORIGIN } from './permission-policy';
 
 const messages: ConversationMessage[] = [
   { role: 'user', text: 'First **line**.\nSecond _line_.' },
-  { role: 'buddy', text: '# Buddy reply\n\n- item' },
+  { role: 'buddy', text: '# Alice reply\n\n- item', companion: 'alice' },
+  { role: 'user', text: 'Next turn' },
+  { role: 'buddy', text: 'Bob reply', companion: 'bob' },
 ];
 
 test('formats every message as an ordered Markdown block without changing its text', () => {
   assert.equal(conversationToMarkdown(messages), '# Разговор с Buddy\n\n'
     + '## Вы\n\nFirst **line**.\nSecond _line_.\n\n'
-    + '## Buddy\n\n# Buddy reply\n\n- item\n');
+    + '## Алиса\n\n# Alice reply\n\n- item\n\n'
+    + '## Вы\n\nNext turn\n\n'
+    + '## Боб\n\nBob reply\n');
 });
 
 test('rejects empty, oversized, and malformed conversation payloads', () => {
@@ -31,6 +35,8 @@ test('rejects empty, oversized, and malformed conversation payloads', () => {
     Array.from({ length: 101 }, () => valid),
     [{ role: 'assistant', text: 'Hello' }],
     [{ role: 'user', text: 42 }],
+    [{ role: 'buddy', text: 'Missing companion' }],
+    [{ role: 'buddy', text: 'Unknown companion', companion: 'charlie' }],
     [null],
   ];
   for (const payload of invalid) {

@@ -2,12 +2,15 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { conversationStarters } from './conversation-starters';
+import { companionById, companions, type CompanionId } from './companions';
 import MicrophoneMeter from './microphone-meter';
 
-type Message = { role: 'user' | 'buddy'; text: string };
+type Message =
+  | { role: 'user'; text: string }
+  | { role: 'buddy'; text: string; companion: CompanionId };
 type SpeechMode = 'simple' | 'advanced';
 type Status = 'ready' | 'recording' | 'finalizing' | 'waiting';
-type TurnContext = { history: Message[]; speechMode: SpeechMode; token: number };
+type TurnContext = { history: Message[]; speechMode: SpeechMode; companion: CompanionId; token: number };
 type FailedTurn =
   | (TurnContext & { stage: 'transcription'; audio: Blob; retryable: boolean })
   | (TurnContext & { stage: 'reply'; transcript: string });
@@ -21,6 +24,7 @@ export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState('');
   const [speechMode, setSpeechMode] = useState<SpeechMode>('simple');
+  const [selectedCompanion, setSelectedCompanion] = useState<CompanionId>('alice');
   const [starterIndex, setStarterIndex] = useState(0);
   const [status, setStatus] = useState<Status>('ready');
   const [notice, setNotice] = useState('Перед первой отправкой запись и текст диалога будут переданы в Groq для обработки.');
@@ -123,7 +127,7 @@ export default function Home() {
   };
 
   const sendReply = async (transcript: string, context: TurnContext) => {
-    const { history, speechMode, token } = context;
+    const { history, speechMode, companion, token } = context;
     if (token !== sessionToken.current || replyInFlightToken.current === token || completedReplyToken.current === token) return;
     replyInFlightToken.current = token;
     statusRef.current = 'waiting';
@@ -132,21 +136,26 @@ export default function Home() {
       const response = await fetch('/v1/replies', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ history, transcript, speech_mode: speechMode }),
+        body: JSON.stringify({
+          history: history.map(({ role, text }) => ({ role, text })),
+          transcript,
+          speech_mode: speechMode,
+          companion,
+        }),
       });
       if (token !== sessionToken.current) return;
       if (!response.ok) throw new Error('temporary reply failure');
       const result = await response.json() as { reply: string };
       if (token !== sessionToken.current || completedReplyToken.current === token) return;
       completedReplyToken.current = token;
-      setMessages((current) => [...current, { role: 'buddy', text: result.reply }]);
+      setMessages((current) => [...current, { role: 'buddy', text: result.reply, companion }]);
       setFailedTurn(null);
       statusRef.current = 'ready';
       setStatus('ready');
       setNotice('Реплика обработана.');
     } catch {
       if (token !== sessionToken.current) return;
-      setFailedTurn({ stage: 'reply', transcript, history: [...history], speechMode, token });
+      setFailedTurn({ stage: 'reply', transcript, history: [...history], speechMode, companion, token });
       statusRef.current = 'ready';
       setStatus('ready');
       setNotice('Buddy не смог подготовить ответ. Повторите без новой записи.');
@@ -156,7 +165,7 @@ export default function Home() {
   };
 
   const finalizeTurn = async (audio: Blob, context: TurnContext) => {
-    const { history, speechMode, token } = context;
+    const { history, speechMode, companion, token } = context;
     if (token !== sessionToken.current) return;
     if (!audio.size) {
       setDraft('');
@@ -175,7 +184,7 @@ export default function Home() {
       if (token !== sessionToken.current) return;
       if (!response.ok) {
         const retryable = response.status === 408 || response.status === 425 || response.status === 429 || response.status >= 500;
-        setFailedTurn({ stage: 'transcription', audio, history: [...history], speechMode, token, retryable });
+        setFailedTurn({ stage: 'transcription', audio, history: [...history], speechMode, companion, token, retryable });
         if (!retryable) setDraft('');
         statusRef.current = 'ready';
         setStatus('ready');
@@ -190,7 +199,7 @@ export default function Home() {
       await sendReply(result.transcript, context);
     } catch {
       if (token !== sessionToken.current) return;
-      setFailedTurn({ stage: 'transcription', audio, history: [...history], speechMode, token, retryable: true });
+      setFailedTurn({ stage: 'transcription', audio, history: [...history], speechMode, companion, token, retryable: true });
       statusRef.current = 'ready';
       setStatus('ready');
       setNotice('Не удалось отправить запись. Повторите отправку или запишите новую реплику.');
@@ -331,7 +340,7 @@ export default function Home() {
         recorder.current = null;
         if (cancelled.current) return;
         const audio = new Blob(chunks.current, { type: mediaRecorder.mimeType || 'audio/webm' });
-        void finalizeTurn(audio, { history: messages, speechMode, token });
+        void finalizeTurn(audio, { history: messages, speechMode, companion: selectedCompanion, token });
       };
       recorder.current = mediaRecorder;
       mediaRecorder.start(recorderTimeslice);
@@ -427,14 +436,38 @@ export default function Home() {
       <button type="button" aria-pressed={speechMode === 'simple'} onClick={() => setSpeechMode('simple')}>Простая речь</button>
       <button type="button" aria-pressed={speechMode === 'advanced'} onClick={() => setSpeechMode('advanced')}>Сложная речь</button>
     </fieldset>
+    <fieldset className="companion-choice">
+      <legend>Собеседник</legend>
+      <div className="companion-options">
+        {companions.map((companion) => <button
+          className="companion-option"
+          data-companion={companion.id}
+          type="button"
+          aria-pressed={selectedCompanion === companion.id}
+          key={companion.id}
+          onClick={() => setSelectedCompanion(companion.id)}
+        >
+          <img src={companion.avatar} width="56" height="56" alt="" />
+          <span className="companion-copy">
+            <strong>{companion.name}</strong>
+            <small>{companion.description}</small>
+          </span>
+        </button>)}
+      </div>
+    </fieldset>
     <section className="conversation" aria-live="polite">
       {messages.length === 0 ? status === 'ready' && <div className="empty starter">
         <p>Чтобы начать, скажите что-нибудь по-английски.</p>
         <p className="starter-question" lang="en">{conversationStarters[starterIndex]}</p>
         <button className="starter-next" onClick={showNextStarter}>Другой вопрос</button>
         <small>Можно ответить на вопрос или начать со своей темы.</small>
-      </div> : messages.map((message, index) => <article className={`message ${message.role}`} key={`${message.role}-${index}`}>
-        <div className="label">{message.role === 'user' ? 'Вы' : 'Buddy'}</div>
+      </div> : messages.map((message, index) => <article className={`message ${message.role}`} data-companion={message.role === 'buddy' ? message.companion : undefined} key={`${message.role}-${index}`}>
+        <div className="label">
+          {message.role === 'user' ? 'Вы' : <>
+            <img className="message-avatar" src={companionById(message.companion).avatar} width="28" height="28" alt="" />
+            <span>{companionById(message.companion).name}</span>
+          </>}
+        </div>
         <p lang="en">{message.text}</p>
         <div className="message-actions">
           <button className="copy-message" type="button" aria-label="Копировать реплику" title="Копировать реплику" onClick={() => void copyMessage(message.text, index)}>

@@ -23,6 +23,7 @@ type e2eFakeAI struct {
 	failedAudio             [sha256.Size]byte
 	failedHistory           []DialogueMessage
 	failedMode              SpeechMode
+	failedCompanion         CompanionID
 	empty                   bool
 }
 
@@ -60,7 +61,7 @@ func (ai *e2eFakeAI) Transcribe(_ context.Context, audio []byte) (string, error)
 	return "I like to practice English", nil
 }
 
-func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ string, speechMode SpeechMode) (string, error) {
+func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ string, speechMode SpeechMode, companion CompanionID) (string, error) {
 	ai.mu.Lock()
 	defer ai.mu.Unlock()
 	ai.replyCalls++
@@ -69,6 +70,7 @@ func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ strin
 		case 2:
 			ai.failedHistory = slices.Clone(history)
 			ai.failedMode = speechMode
+			ai.failedCompanion = companion
 			return "", context.DeadlineExceeded
 		case 3:
 			if !slices.Equal(ai.failedHistory, history) {
@@ -77,9 +79,18 @@ func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ strin
 			if ai.failedMode != speechMode {
 				return "", errors.New("speech mode changed on retry")
 			}
+			if ai.failedCompanion != companion {
+				return "", errors.New("companion changed on retry")
+			}
 		}
 	}
 	ai.lastHistory = append([]DialogueMessage(nil), history...)
+	if companion == CompanionBob {
+		if speechMode == SpeechModeAdvanced {
+			return "Bob offers a nuanced perspective on your practice.", nil
+		}
+		return "Bob is ready to talk about that.", nil
+	}
 	if speechMode == SpeechModeAdvanced {
 		return "Regular English practice cultivates nuanced expression.", nil
 	}
