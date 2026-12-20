@@ -24,6 +24,8 @@ button.export-conversation:focus-visible { outline: 3px solid #8aa594; outline-o
 .label { color: #3e5b4b; font-size: 13px; font-weight: 700; margin-bottom: 7px; }
 .message p { margin: 0; font-size: 19px; line-height: 1.5; }
 .message.buddy { padding-left: 28px; }
+.message.draft { padding: 16px 20px; border: 1px dashed #aab5ad; border-radius: 10px; }
+.message.draft p { color: #625f57; }
 .message-actions { display: flex; align-items: center; gap: 10px; min-height: 36px; margin-top: 8px; }
 button.copy-message { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: 1px solid #aab5ad; border-radius: 8px; background: transparent; color: #3e5b4b; }
 button.copy-message:hover { background: #e6ebe6; }

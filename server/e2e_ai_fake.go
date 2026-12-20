@@ -13,27 +13,31 @@ import (
 )
 
 type e2eFakeAI struct {
-	lastHistory   []DialogueMessage
-	mu            sync.Mutex
-	retryTest     bool
-	attempt       int
-	failedAudio   [sha256.Size]byte
-	failedHistory []DialogueMessage
-	failedMode    SpeechMode
-	empty         bool
+	lastHistory             []DialogueMessage
+	mu                      sync.Mutex
+	retryReply              bool
+	failSecondTranscription bool
+	liveTranscript          bool
+	transcriptionCalls      int
+	replyCalls              int
+	failedAudio             [sha256.Size]byte
+	failedHistory           []DialogueMessage
+	failedMode              SpeechMode
+	empty                   bool
 }
 
 func (ai *e2eFakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
 	ai.mu.Lock()
 	defer ai.mu.Unlock()
-	if ai.retryTest {
-		ai.attempt++
-		if len(audio) == 0 {
-			return "", errors.New("missing recording")
-		}
-		switch ai.attempt {
+	ai.transcriptionCalls++
+	if len(audio) == 0 {
+		return "", errors.New("missing recording")
+	}
+	if ai.failSecondTranscription {
+		switch ai.transcriptionCalls {
 		case 2:
 			ai.failedAudio = sha256.Sum256(audio)
+			return "", context.DeadlineExceeded
 		case 3:
 			if sha256.Sum256(audio) != ai.failedAudio {
 				return "", errors.New("recording changed on retry")
@@ -43,14 +47,25 @@ func (ai *e2eFakeAI) Transcribe(_ context.Context, audio []byte) (string, error)
 	if ai.empty {
 		return "", nil
 	}
+	if ai.liveTranscript {
+		switch ai.transcriptionCalls {
+		case 1:
+			return "I like to practice French", nil
+		case 2:
+			return "I like to practice English", nil
+		default:
+			return "I like to practice English every day", nil
+		}
+	}
 	return "I like to practice English", nil
 }
 
 func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ string, speechMode SpeechMode) (string, error) {
 	ai.mu.Lock()
 	defer ai.mu.Unlock()
-	if ai.retryTest {
-		switch ai.attempt {
+	ai.replyCalls++
+	if ai.retryReply {
+		switch ai.replyCalls {
 		case 2:
 			ai.failedHistory = slices.Clone(history)
 			ai.failedMode = speechMode
@@ -84,5 +99,10 @@ func (ai *e2eFakeAI) turnHistory() string {
 }
 
 func e2eAI() TurnAI {
-	return &e2eFakeAI{retryTest: os.Getenv("BUDDY_E2E_RETRY_SECOND") == "1", empty: os.Getenv("BUDDY_E2E_EMPTY_TRANSCRIPT") == "1"}
+	return &e2eFakeAI{
+		retryReply:              os.Getenv("BUDDY_E2E_RETRY_SECOND") == "1",
+		failSecondTranscription: os.Getenv("BUDDY_E2E_FAIL_SECOND_TRANSCRIPTION") == "1",
+		liveTranscript:          os.Getenv("BUDDY_E2E_LIVE_TRANSCRIPT") == "1",
+		empty:                   os.Getenv("BUDDY_E2E_EMPTY_TRANSCRIPT") == "1",
+	}
 }

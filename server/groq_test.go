@@ -37,7 +37,7 @@ func TestDigitalSilenceSkipsGroq(t *testing.T) {
 		t.Error("silent audio reached the provider")
 	}))
 	rr := httptest.NewRecorder()
-	newTurnHandler(client).ServeHTTP(rr, turnRequest(t, audioFixture(t, "digital-silence.webm"), `[]`, "multipart/form-data"))
+	newTranscriptionHandler(client).ServeHTTP(rr, transcriptionRequest(t, audioFixture(t, "digital-silence.webm")))
 	if rr.Code != 422 || !strings.Contains(rr.Body.String(), `"code":"empty_transcript"`) {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 	}
@@ -81,7 +81,7 @@ func TestGroqTranscribeContract(t *testing.T) {
 	}
 }
 
-func TestTurnGroqTranscriptionOutcome(t *testing.T) {
+func TestGroqTranscriptionOutcome(t *testing.T) {
 	for _, tc := range []struct {
 		name, upstream string
 		wantStatus     int
@@ -105,13 +105,13 @@ func TestTurnGroqTranscriptionOutcome(t *testing.T) {
 				io.WriteString(w, `{"choices":[{"message":{"content":"You're welcome!"}}]}`)
 			}))
 			rr := httptest.NewRecorder()
-			newTurnHandler(client).ServeHTTP(rr, turnRequest(t, audioFixture(t, "electron-synthetic.webm"), `[]`, "multipart/form-data"))
+			newTranscriptionHandler(client).ServeHTTP(rr, transcriptionRequest(t, audioFixture(t, "electron-synthetic.webm")))
 			if rr.Code != tc.wantStatus {
 				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 			}
 			switch tc.wantStatus {
 			case 200:
-				if chatCalls != 1 || !strings.Contains(rr.Body.String(), `"transcript":"Thank you"`) {
+				if chatCalls != 0 || !strings.Contains(rr.Body.String(), `"transcript":"Thank you"`) {
 					t.Fatalf("calls=%d body=%s", chatCalls, rr.Body.String())
 				}
 			case 422:

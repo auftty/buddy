@@ -134,10 +134,11 @@ async function launchBuddy(userDataDir: string): Promise<ElectronApplication> {
 async function completeVoiceTurn(page: Page, historyWillBeFull = false): Promise<void> {
   await page.locator(".conversation").click();
   const response = page.waitForResponse(
-    (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+    (value) => value.url().endsWith("/v1/replies") && value.status() === 200,
   );
   await page.keyboard.down("Space");
   await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+  await page.waitForTimeout(150);
   await page.keyboard.up("Space");
   await response;
   if (historyWillBeFull) {
@@ -181,6 +182,60 @@ async function installControlledMeter(page: Page): Promise<void> {
     (window as unknown as { AudioContext: typeof ControlledAudioContext }).AudioContext = ControlledAudioContext;
   });
   await page.reload();
+}
+
+type ControlledRecorder = {
+  state: "inactive" | "recording";
+  mimeType: string;
+  timeslice?: number;
+  ondataavailable: ((event: BlobEvent) => void) | null;
+  onstop: (() => void) | null;
+  onerror: (() => void) | null;
+  start(timeslice?: number): void;
+  requestData(): void;
+  stop(): void;
+  emit(text: string): void;
+};
+
+type TranscriptionHarness = { recorders: ControlledRecorder[] };
+
+async function installTranscriptionHarness(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const state: TranscriptionHarness = { recorders: [] };
+    (window as unknown as { transcriptionHarness: TranscriptionHarness }).transcriptionHarness = state;
+    class ControlledRecorderImpl implements ControlledRecorder {
+      state: "inactive" | "recording" = "inactive";
+      mimeType = "audio/webm";
+      timeslice?: number;
+      ondataavailable: ((event: BlobEvent) => void) | null = null;
+      onstop: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(_stream: MediaStream) { state.recorders.push(this); }
+      start(timeslice?: number) {
+        this.timeslice = timeslice;
+        this.state = "recording";
+      }
+      requestData() {}
+      stop() {
+        this.state = "inactive";
+        this.onstop?.();
+      }
+      emit(text: string) {
+        const data = new Blob([text], { type: this.mimeType });
+        this.ondataavailable?.({ data } as BlobEvent);
+      }
+    }
+    (window as unknown as { MediaRecorder: typeof ControlledRecorderImpl }).MediaRecorder = ControlledRecorderImpl;
+  });
+  await page.reload();
+}
+
+async function emitRecordingChunk(page: Page, text: string): Promise<void> {
+  await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+  await page.evaluate((value) => {
+    const harness = (window as unknown as { transcriptionHarness: TranscriptionHarness }).transcriptionHarness;
+    harness.recorders.at(-1)?.emit(value);
+  }, text);
 }
 
 async function setMeterAmplitude(page: Page, amplitude: number): Promise<void> {
@@ -376,8 +431,9 @@ test("[SD-011] sends an own-topic first turn with empty history", async () => {
     await expect(page.locator(".starter-question")).toBeVisible();
     await page.getByRole("button", { name: "Записать" }).click();
     await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    await page.waitForTimeout(150);
     const response = page.waitForResponse(
-      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+      (value) => value.url().endsWith("/v1/replies") && value.status() === 200,
     );
     await page.getByRole("button", { name: "Остановить и отправить" }).click();
     const result = await response;
@@ -403,18 +459,19 @@ test("[SD-012] hides the starter while recording, waiting, and after the reply",
     await expect(starter).toBeVisible();
     let releaseTurn: () => void = () => {};
     const turnGate = new Promise<void>((resolveGate) => { releaseTurn = resolveGate; });
-    await page.route("**/v1/turns", async (route) => {
+    await page.route("**/v1/replies", async (route) => {
       await turnGate;
       await route.continue();
     });
     await page.getByRole("button", { name: "Записать" }).click();
     await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
     await expect(starter).toHaveCount(0);
+    await page.waitForTimeout(150);
     const response = page.waitForResponse(
-      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+      (value) => value.url().endsWith("/v1/replies") && value.status() === 200,
     );
     await page.getByRole("button", { name: "Остановить и отправить" }).click();
-    await expect(page.getByText("Ждём ответ Buddy…")).toBeVisible();
+    await expect(page.getByText("Buddy готовит ответ")).toBeVisible();
     await expect(starter).toHaveCount(0);
     releaseTurn();
     await response;
@@ -435,6 +492,7 @@ test("[SD-001][SD-002][SD-005] sends one voice turn after Space keyup through Go
     server = await startGo(scratch);
     app = await launchBuddy(join(scratch, "electron-profile"));
     const page = await app.firstWindow();
+    await installTranscriptionHarness(page);
     await expect(page).toHaveTitle("Buddy");
     await expect(
       page.getByText("Чтобы начать, скажите что-нибудь по-английски."),
@@ -448,22 +506,25 @@ test("[SD-001][SD-002][SD-005] sends one voice turn after Space keyup through Go
     await expect(page.getByRole("button", { name: "Простая речь" })).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("button", { name: "Сложная речь" })).toHaveAttribute("aria-pressed", "false");
     await page.locator(".conversation").click();
-    const turns: string[] = [];
+    const requests: string[] = [];
     page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns")) turns.push(request.method());
+      const url = new URL(request.url());
+      if (url.pathname === "/v1/transcriptions" || url.pathname === "/v1/replies") requests.push(`${request.method()} ${url.pathname}`);
     });
     await page.keyboard.down("Space");
     await expect(
       page.getByRole("button", { name: "Остановить и отправить" }),
     ).toBeVisible();
     await page.waitForTimeout(150);
-    expect(turns).toEqual([]);
+    expect(requests).toEqual([]);
     const response = page.waitForResponse(
-      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+      (value) => value.url().endsWith("/v1/replies") && value.status() === 200,
     );
+    await emitRecordingChunk(page, "recorded-audio");
     await page.keyboard.up("Space");
     await response;
-    expect(turns).toEqual(["POST"]);
+    expect(requests.filter((request) => request.endsWith("/v1/replies"))).toEqual(["POST /v1/replies"]);
+    expect(requests.filter((request) => request.endsWith("/v1/transcriptions")).length).toBeGreaterThan(0);
     await expect(page.getByText("I like to practice English")).toBeVisible();
     await expect(page.getByText("That sounds great!")).toBeVisible();
     const conversationText = await page.locator(".conversation").innerText();
@@ -472,6 +533,245 @@ test("[SD-001][SD-002][SD-005] sends one voice turn after Space keyup through Go
     );
   } finally {
     await closeBuddy(app, "SD-001-SD-002-SD-005");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-037] shows the first words before Space is released", async () => {
+  process.env.BUDDY_E2E_LIVE_TRANSCRIPT = "1";
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await installTranscriptionHarness(page);
+    await page.locator(".conversation").click();
+    await page.keyboard.down("Space");
+    await emitRecordingChunk(page, "first-prefix");
+    await expect(page.getByTestId("transcription-draft")).toHaveText("ЧерновикI like to practice French");
+    await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    await expect(page.locator(".message.user:not(.draft)")).toHaveCount(0);
+    const response = page.waitForResponse((value) => value.url().endsWith("/v1/replies") && value.status() === 200);
+    await page.keyboard.up("Space");
+    await response;
+  } finally {
+    delete process.env.BUDDY_E2E_LIVE_TRANSCRIPT;
+    await closeBuddy(app, "SD-037");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-038] shows the first words during button recording", async () => {
+  process.env.BUDDY_E2E_LIVE_TRANSCRIPT = "1";
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await installTranscriptionHarness(page);
+    await page.getByRole("button", { name: "Записать", exact: true }).click();
+    await emitRecordingChunk(page, "first-prefix");
+    await expect(page.getByTestId("transcription-draft")).toContainText("I like to practice French");
+    await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    const response = page.waitForResponse((value) => value.url().endsWith("/v1/replies") && value.status() === 200);
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await response;
+  } finally {
+    delete process.env.BUDDY_E2E_LIVE_TRANSCRIPT;
+    await closeBuddy(app, "SD-038");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-039] replaces one draft with corrected and extended text", async () => {
+  process.env.BUDDY_E2E_LIVE_TRANSCRIPT = "1";
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await installTranscriptionHarness(page);
+    await page.getByRole("button", { name: "Записать", exact: true }).click();
+    await emitRecordingChunk(page, "first-prefix");
+    const draft = page.getByTestId("transcription-draft");
+    await expect(draft).toContainText("I like to practice French");
+    await page.waitForTimeout(1600);
+    await emitRecordingChunk(page, "extended-prefix");
+    await expect(draft).toContainText("I like to practice English");
+    await expect(draft).toHaveCount(1);
+    await expect(draft).not.toContainText("French");
+    await expect(page.locator(".message.user:not(.draft)")).toHaveCount(0);
+    const response = page.waitForResponse((value) => value.url().endsWith("/v1/replies") && value.status() === 200);
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await response;
+  } finally {
+    delete process.env.BUDDY_E2E_LIVE_TRANSCRIPT;
+    await closeBuddy(app, "SD-039");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-040] a speech pause does not finalize the turn", async () => {
+  process.env.BUDDY_E2E_LIVE_TRANSCRIPT = "1";
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await installTranscriptionHarness(page);
+    const replies: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/v1/replies")) replies.push(request.method());
+    });
+    await page.getByRole("button", { name: "Записать", exact: true }).click();
+    await emitRecordingChunk(page, "first-prefix");
+    await expect(page.getByTestId("transcription-draft")).toContainText("I like to practice French");
+    await page.waitForTimeout(1700);
+    expect(replies).toEqual([]);
+    await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    await expect(page.getByTestId("transcription-draft")).toBeVisible();
+    const response = page.waitForResponse((value) => value.url().endsWith("/v1/replies") && value.status() === 200);
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await response;
+  } finally {
+    delete process.env.BUDDY_E2E_LIVE_TRANSCRIPT;
+    await closeBuddy(app, "SD-040");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-041] stopping replaces the draft with one final transcript", async () => {
+  process.env.BUDDY_E2E_LIVE_TRANSCRIPT = "1";
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await installTranscriptionHarness(page);
+    let releaseReply: () => void = () => {};
+    const replyGate = new Promise<void>((resolveGate) => { releaseReply = resolveGate; });
+    await page.route("**/v1/replies", async (route) => {
+      await replyGate;
+      await route.continue();
+    });
+    await page.getByRole("button", { name: "Записать", exact: true }).click();
+    await emitRecordingChunk(page, "first-prefix");
+    await expect(page.getByTestId("transcription-draft")).toContainText("I like to practice French");
+    const response = page.waitForResponse((value) => value.url().endsWith("/v1/replies") && value.status() === 200);
+    await page.getByRole("button", { name: "Остановить и отправить" }).click();
+    await expect(page.getByText("Buddy готовит ответ", { exact: true })).toBeVisible();
+    await expect(page.locator(".message.user:not(.draft)")).toContainText("I like to practice English");
+    await expect(page.getByTestId("transcription-draft")).toHaveCount(0);
+    releaseReply();
+    await response;
+    await expect(page.locator(".message.user:not(.draft)")).toHaveCount(1);
+    await expect(page.locator(".message.buddy")).toHaveCount(1);
+  } finally {
+    delete process.env.BUDDY_E2E_LIVE_TRANSCRIPT;
+    await closeBuddy(app, "SD-041");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-042] cancellation removes the draft and ignores a late preview", async () => {
+  process.env.BUDDY_E2E_LIVE_TRANSCRIPT = "1";
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await installTranscriptionHarness(page);
+    let transcriptionCalls = 0;
+    let releasePreview: () => void = () => {};
+    const previewGate = new Promise<void>((resolveGate) => { releasePreview = resolveGate; });
+    const replies: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/v1/replies")) replies.push(request.method());
+    });
+    await page.route("**/v1/transcriptions", async (route) => {
+      transcriptionCalls += 1;
+      if (transcriptionCalls === 2) await previewGate;
+      await route.continue();
+    });
+    await page.getByRole("button", { name: "Записать", exact: true }).click();
+    await emitRecordingChunk(page, "first-prefix");
+    await expect(page.getByTestId("transcription-draft")).toContainText("I like to practice French");
+    await page.waitForTimeout(1600);
+    await emitRecordingChunk(page, "late-prefix");
+    await expect.poll(() => transcriptionCalls).toBe(2);
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await expect(page.getByTestId("transcription-draft")).toHaveCount(0);
+    await expect(page.locator(".message")).toHaveCount(0);
+    releasePreview();
+    await page.waitForTimeout(200);
+    await expect(page.getByTestId("transcription-draft")).toHaveCount(0);
+    await expect(page.locator(".message")).toHaveCount(0);
+    expect(replies).toEqual([]);
+  } finally {
+    delete process.env.BUDDY_E2E_LIVE_TRANSCRIPT;
+    await closeBuddy(app, "SD-042");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-043] retrying a failed reply preserves one transcript and adds one reply", async () => {
+  process.env.BUDDY_E2E_RETRY_SECOND = "1";
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await installTranscriptionHarness(page);
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path === "/v1/transcriptions" || path === "/v1/replies") requests.push(path);
+    });
+    const record = async () => {
+      await page.getByRole("button", { name: "Записать", exact: true }).click();
+      await emitRecordingChunk(page, "recorded-audio");
+      const response = page.waitForResponse((value) => value.url().endsWith("/v1/replies"));
+      await page.getByRole("button", { name: "Остановить и отправить" }).click();
+      await response;
+    };
+    await record();
+    await expect(page.getByText("That sounds great!", { exact: true })).toBeVisible();
+    await record();
+    await expect(page.getByRole("button", { name: "Повторить", exact: true })).toBeVisible();
+    const transcripts = page.getByText("I like to practice English", { exact: true });
+    await expect(transcripts).toHaveCount(2);
+    await expect(page.getByText("I remember your English practice.", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Записать", exact: true })).toBeDisabled();
+    const beforeRetry = requests.length;
+    await page.getByRole("button", { name: "Повторить", exact: true }).click();
+    await expect(page.getByText("I remember your English practice.", { exact: true })).toHaveCount(1);
+    await expect(transcripts).toHaveCount(2);
+    await expect(page.getByText("That sounds great!", { exact: true })).toHaveCount(1);
+    expect(requests.slice(beforeRetry)).toEqual(["/v1/replies"]);
+  } finally {
+    delete process.env.BUDDY_E2E_RETRY_SECOND;
+    await closeBuddy(app, "SD-043");
     await stopProcess(server);
     await rm(scratch, { recursive: true, force: true });
   }
@@ -487,12 +787,13 @@ test("[SD-013][SD-014][SD-015] copies only the selected user or Buddy message", 
     const page = await app.firstWindow();
     await page.locator(".conversation").click();
     const response = page.waitForResponse(
-      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+      (value) => value.url().endsWith("/v1/replies") && value.status() === 200,
     );
     await page.keyboard.down("Space");
     await expect(
       page.getByRole("button", { name: "Остановить и отправить" }),
     ).toBeVisible();
+    await page.waitForTimeout(150);
     await page.keyboard.up("Space");
     await response;
 
@@ -539,17 +840,18 @@ test("[SD-016][SD-017][SD-018] exports only the ordered messages of the open con
 
     let releaseThirdTurn: () => void = () => {};
     const thirdTurnGate = new Promise<void>((resolveGate) => { releaseThirdTurn = resolveGate; });
-    await page.route("**/v1/turns", async (route) => {
+    await page.route("**/v1/replies", async (route) => {
       await thirdTurnGate;
       await route.continue();
     });
     await page.locator(".conversation").click();
-    const thirdRequest = page.waitForRequest((request) => request.url().endsWith("/v1/turns"));
+    const thirdRequest = page.waitForRequest((request) => request.url().endsWith("/v1/replies"));
     await page.keyboard.down("Space");
     await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    await page.waitForTimeout(150);
     await page.keyboard.up("Space");
     await thirdRequest;
-    await expect(page.getByText("Ждём ответ Buddy…")).toBeVisible();
+    await expect(page.getByText("Buddy готовит ответ")).toBeVisible();
 
     const filePath = join(scratch, "conversation.md");
     await stubSaveDialog(app, { canceled: false, filePath });
@@ -568,9 +870,10 @@ test("[SD-016][SD-017][SD-018] exports only the ordered messages of the open con
       + "## Вы\n\nI like to practice English\n\n"
       + "## Buddy\n\nThat sounds great!\n\n"
       + "## Вы\n\nI like to practice English\n\n"
-      + "## Buddy\n\nI remember your English practice.\n");
+      + "## Buddy\n\nI remember your English practice.\n\n"
+      + "## Вы\n\nI like to practice English\n");
     expect(markdown).not.toContain("What is your favorite way to spend a weekend?");
-    expect(markdown).not.toContain("Ждём ответ Buddy");
+    expect(markdown).not.toContain("Buddy готовит ответ");
     expect(markdown).not.toContain("Разговор сохранён");
     releaseThirdTurn();
   } finally {
@@ -688,6 +991,7 @@ test("[SD-036] retries with the original speech mode after the selection changes
     await page.locator(".conversation").click();
     await page.keyboard.down("Space");
     await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    await page.waitForTimeout(150);
     await page.keyboard.up("Space");
     await expect(page.getByRole("button", { name: "Повторить" })).toBeVisible();
     await page.getByRole("button", { name: "Сложная речь" }).click();
@@ -713,30 +1017,32 @@ test("[SD-006] sends ordered history on the second voice turn", async () => {
     const page = await app.firstWindow();
     const requests: string[] = [];
     page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns")) requests.push(request.method());
+      if (request.url().endsWith("/v1/replies")) requests.push(request.method());
     });
 
     await page.locator(".conversation").click();
     const firstResponse = page.waitForResponse(
       (response) =>
-        response.url().endsWith("/v1/turns") && response.status() === 200,
+        response.url().endsWith("/v1/replies") && response.status() === 200,
     );
     await page.keyboard.down("Space");
     await expect(
       page.getByRole("button", { name: "Остановить и отправить" }),
     ).toBeVisible();
+    await page.waitForTimeout(150);
     await page.keyboard.up("Space");
     await firstResponse;
     await expect(page.getByText("That sounds great!")).toBeVisible();
 
     const secondResponse = page.waitForResponse(
       (response) =>
-        response.url().endsWith("/v1/turns") && response.status() === 200,
+        response.url().endsWith("/v1/replies") && response.status() === 200,
     );
     await page.keyboard.down("Space");
     await expect(
       page.getByRole("button", { name: "Остановить и отправить" }),
     ).toBeVisible();
+    await page.waitForTimeout(150);
     await page.keyboard.up("Space");
     const secondResult = await secondResponse;
 
@@ -775,14 +1081,15 @@ test("[SD-003] sends a non-empty recording from the screen button", async () => 
     const page = await app.firstWindow();
     const turns: string[] = [];
     page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns")) turns.push(request.method());
+      if (request.url().endsWith("/v1/replies")) turns.push(request.method());
     });
     await page.getByRole("button", { name: "Записать" }).click();
     await expect(
       page.getByRole("button", { name: "Остановить и отправить" }),
     ).toBeVisible();
+    await page.waitForTimeout(150);
     const response = page.waitForResponse(
-      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+      (value) => value.url().endsWith("/v1/replies") && value.status() === 200,
     );
     await page.getByRole("button", { name: "Остановить и отправить" }).click();
     await response;
@@ -814,6 +1121,7 @@ test("[SD-004] rejects no-byte recording without POST", async () => {
         start() {
           this.state = "recording";
         }
+        requestData() {}
         stop() {
           this.state = "inactive";
           this.onstop?.();
@@ -826,7 +1134,7 @@ test("[SD-004] rejects no-byte recording without POST", async () => {
     await page.reload();
     const turns: string[] = [];
     page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns")) turns.push(request.method());
+      if (request.url().endsWith("/v1/transcriptions")) turns.push(request.method());
     });
     await page.getByRole("button", { name: "Записать" }).click();
     await page.getByRole("button", { name: "Остановить и отправить" }).click();
@@ -842,7 +1150,7 @@ test("[SD-004] rejects no-byte recording without POST", async () => {
 });
 
 test("[SD-007] retries the same failed turn without duplicating history", async () => {
-  process.env.BUDDY_E2E_RETRY_SECOND = "1";
+  process.env.BUDDY_E2E_FAIL_SECOND_TRANSCRIPTION = "1";
   const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
   let server: ChildProcess | undefined;
   let app: ElectronApplication | undefined;
@@ -852,12 +1160,13 @@ test("[SD-007] retries the same failed turn without duplicating history", async 
     const page = await app.firstWindow();
     const statuses: number[] = [];
     page.on("response", (response) => {
-      if (response.url().endsWith("/v1/turns")) statuses.push(response.status());
+      if (response.url().endsWith("/v1/transcriptions")) statuses.push(response.status());
     });
     const sendRecording = async () => {
       await page.locator(".conversation").click();
       await page.keyboard.down("Space");
       await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+      await page.waitForTimeout(150);
       await page.keyboard.up("Space");
     };
     const transcript = page.getByText("I like to practice English", { exact: true });
@@ -876,7 +1185,7 @@ test("[SD-007] retries the same failed turn without duplicating history", async 
     await expect(firstReply).toHaveCount(1);
     expect(statuses).toEqual([200, 504, 200]);
   } finally {
-    delete process.env.BUDDY_E2E_RETRY_SECOND;
+    delete process.env.BUDDY_E2E_FAIL_SECOND_TRANSCRIPTION;
     await closeBuddy(app, "SD-007");
     await stopProcess(server);
     await rm(scratch, { recursive: true, force: true });
@@ -894,9 +1203,10 @@ test("[SD-008] offers a new recording for an empty transcript", async () => {
     const page = await app.firstWindow();
     let posts = 0;
     page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns")) posts += 1;
+      if (request.url().endsWith("/v1/transcriptions")) posts += 1;
     });
     await page.getByRole("button", { name: "Записать" }).click();
+    await page.waitForTimeout(150);
     await page.getByRole("button", { name: "Остановить и отправить" }).click();
     await expect(
       page.getByText("Не удалось разобрать запись. Запишите реплику заново."),
@@ -949,9 +1259,10 @@ test("[SD-030][SD-031] switches preview and the next recording to the selected m
     await choice.selectOption("headset");
     await expect(choice).toHaveValue("headset");
     await expect.poll(async () => Number(await meter.getAttribute("data-level"))).toBeGreaterThan(0.5);
-    const response = page.waitForResponse((value) => value.url().endsWith("/v1/turns") && value.status() === 200);
+    const response = page.waitForResponse((value) => value.url().endsWith("/v1/replies") && value.status() === 200);
     await page.getByRole("button", { name: "Записать" }).click();
     await expect(choice).toBeDisabled();
+    await page.waitForTimeout(150);
     await page.getByRole("button", { name: "Остановить и отправить" }).click();
     await expect(choice).toBeDisabled();
     await response;
@@ -1042,7 +1353,7 @@ test("[SD-032] disconnecting the selected microphone cancels recording without s
     const page = await app.firstWindow();
     let posts = 0;
     page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns")) posts += 1;
+      if (request.url().endsWith("/v1/replies")) posts += 1;
     });
     await installMicrophoneHarness(page);
     const choice = page.getByRole("combobox", { name: "Микрофон" });
@@ -1118,7 +1429,8 @@ test("recording continues when the audio meter is unavailable", async () => {
     await page.reload();
     await expect(page.getByText("Индикатор микрофона недоступен, но запись продолжится.")).toBeVisible();
     await page.getByRole("button", { name: "Записать" }).click();
-    const response = page.waitForResponse((value) => value.url().endsWith("/v1/turns") && value.status() === 200);
+    await page.waitForTimeout(150);
+    const response = page.waitForResponse((value) => value.url().endsWith("/v1/replies") && value.status() === 200);
     await page.getByRole("button", { name: "Остановить и отправить" }).click();
     await response;
     await expect(page.locator(".microphone-meter canvas")).toHaveAttribute("data-active", "false");
@@ -1139,7 +1451,7 @@ test("[SD-028] preview shows microphone signal without sending audio", async () 
     const page = await app.firstWindow();
     let posts = 0;
     page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns")) posts += 1;
+      if (request.url().endsWith("/v1/transcriptions") || request.url().endsWith("/v1/replies")) posts += 1;
     });
     await installControlledMeter(page);
     const meter = page.getByRole("meter", { name: "Уровень микрофона" });
@@ -1220,7 +1532,7 @@ test("[SD-023] loud speech produces a higher meter level than a whisper", async 
       await expect(meter).toHaveAttribute("data-active", "true");
       await page.waitForTimeout(150);
       const level = Number(await meter.getAttribute("data-level"));
-      const response = page.waitForResponse((value) => value.url().endsWith("/v1/turns") && value.status() === 200);
+      const response = page.waitForResponse((value) => value.url().endsWith("/v1/replies") && value.status() === 200);
       await page.getByRole("button", { name: "Остановить и отправить" }).click();
       await response;
       await expect(page.getByRole("button", { name: "Записать" })).toBeEnabled();
@@ -1246,7 +1558,7 @@ test("no available microphone leaves the meter silent and prevents recording", a
     const page = await app.firstWindow();
     let posts = 0;
     page.on("request", (request) => {
-      if (request.url().endsWith("/v1/turns")) posts += 1;
+      if (request.url().endsWith("/v1/replies")) posts += 1;
     });
     await installMicrophoneHarness(page);
     await expect(page.getByRole("combobox", { name: "Микрофон" })).toHaveValue("built-in");

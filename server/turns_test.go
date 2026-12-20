@@ -40,28 +40,38 @@ func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript 
 	return f.reply, nil
 }
 
-func turnRequest(t *testing.T, audio []byte, history string, contentType string) *http.Request {
+func textHeader(name, filename, contentType string) textproto.MIMEHeader {
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", "form-data; name=\""+name+"\"; filename=\""+filename+"\"")
+	h.Set("Content-Type", contentType)
+	return h
+}
+
+func transcriptionRequest(t *testing.T, audio []byte) *http.Request {
 	t.Helper()
 	var body bytes.Buffer
-	mw := multipart.NewWriter(&body)
-	part, err := mw.CreatePart(textHeader("audio", "turn.webm", "audio/webm"))
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreatePart(textHeader("audio", "turn.webm", "audio/webm"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	part.Write(audio)
-	mw.WriteField("history", history)
-	mw.WriteField("speech_mode", string(SpeechModeAdvanced))
-	mw.Close()
-	req := httptest.NewRequest(http.MethodPost, "/v1/turns", &body)
-	req.Header.Set("Content-Type", contentType+"; boundary="+mw.Boundary())
+	writer.Close()
+	req := httptest.NewRequest(http.MethodPost, "/v1/transcriptions", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
 	return req
 }
 
-func TestTurnSuccessIsolationAndOrder(t *testing.T) {
-	fake := &fakeAI{transcript: " hello ", reply: "Hi there"}
-	req := turnRequest(t, []byte("current-audio"), `[{"role":"user","text":"Earlier"},{"role":"buddy","text":"Tell me more"}]`, "multipart/form-data")
+func replyRequest(body string) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, "/v1/replies", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	return req
+}
+
+func TestTranscriptionSuccess(t *testing.T) {
+	fake := &fakeAI{transcript: " hello ", reply: "unused"}
 	rr := httptest.NewRecorder()
-	newTurnHandler(fake).ServeHTTP(rr, req)
+	newTranscriptionHandler(fake).ServeHTTP(rr, transcriptionRequest(t, []byte("audio-prefix")))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 	}
@@ -69,103 +79,108 @@ func TestTurnSuccessIsolationAndOrder(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["transcript"] != "hello" || got["reply"] != "Hi there" {
-		t.Fatalf("response=%v", got)
-	}
-	if string(fake.audio) != "current-audio" || len(fake.history) != 2 || fake.speechMode != SpeechModeAdvanced || fake.calls[0] != "transcribe" || fake.calls[1] != "reply" {
-		t.Fatalf("fake=%+v", fake)
+	if got["transcript"] != "hello" || len(got) != 1 || string(fake.audio) != "audio-prefix" || len(fake.calls) != 1 || fake.calls[0] != "transcribe" {
+		t.Fatalf("response=%v fake=%+v", got, fake)
 	}
 }
 
-func TestTurnRejectsBeforeAI(t *testing.T) {
+func TestTranscriptionRejectsEmptyAndInvalidAudio(t *testing.T) {
 	for _, tc := range []struct {
-		name, history, code string
-		audio               []byte
-		status              int
+		name, code string
+		transcript string
+		err        error
+		status     int
 	}{
-		{"missing audio", `[]`, "invalid_request", nil, 400},
-		{"bad history", `[{"role":"buddy","text":"out of order"}]`, "invalid_request", []byte("x"), 400},
-		{"audio limit", `[]`, "audio_too_large", bytes.Repeat([]byte("x"), maxTurnAudio+1), 413},
+		{name: "empty transcript", code: "empty_transcript", transcript: "  ", status: http.StatusUnprocessableEntity},
+		{name: "invalid audio", code: "unsupported_audio", err: errInvalidAudio, status: http.StatusUnsupportedMediaType},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := &fakeAI{transcript: "x", reply: "y"}
-			req := turnRequest(t, tc.audio, tc.history, "multipart/form-data")
+			fake := &fakeAI{transcript: tc.transcript, reply: "unused", err: tc.err}
 			rr := httptest.NewRecorder()
-			newTurnHandler(fake).ServeHTTP(rr, req)
-			if rr.Code != tc.status {
-				t.Fatalf("status=%d", rr.Code)
-			}
+			newTranscriptionHandler(fake).ServeHTTP(rr, transcriptionRequest(t, []byte("audio")))
 			var got map[string]string
 			json.Unmarshal(rr.Body.Bytes(), &got)
-			if got["code"] != tc.code || len(fake.calls) != 0 {
-				t.Fatalf("code=%v calls=%v", got, fake.calls)
-			}
-		})
-	}
-}
-
-func TestTurnRejectsInvalidSpeechModeBeforeAI(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		mode []string
-	}{
-		{"missing", nil},
-		{"unknown", []string{"formal"}},
-		{"duplicate", []string{"simple", "advanced"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fake := &fakeAI{transcript: "x", reply: "y"}
-			var body bytes.Buffer
-			writer := multipart.NewWriter(&body)
-			part, _ := writer.CreatePart(textHeader("audio", "turn.webm", "audio/webm"))
-			part.Write([]byte("x"))
-			writer.WriteField("history", `[]`)
-			for _, mode := range tc.mode {
-				writer.WriteField("speech_mode", mode)
-			}
-			writer.Close()
-			req := httptest.NewRequest(http.MethodPost, "/v1/turns", &body)
-			req.Header.Set("Content-Type", writer.FormDataContentType())
-			rr := httptest.NewRecorder()
-			newTurnHandler(fake).ServeHTTP(rr, req)
-			var got map[string]string
-			json.Unmarshal(rr.Body.Bytes(), &got)
-			if rr.Code != http.StatusBadRequest || got["code"] != "invalid_request" || len(fake.calls) != 0 {
+			if rr.Code != tc.status || got["code"] != tc.code || len(fake.calls) != 1 || fake.calls[0] != "transcribe" {
 				t.Fatalf("status=%d body=%s calls=%v", rr.Code, rr.Body.String(), fake.calls)
 			}
 		})
 	}
 }
 
-func TestTurnUnsupportedAndEmptyTranscript(t *testing.T) {
-	fake := &fakeAI{transcript: "   ", reply: "never"}
-	req := turnRequest(t, []byte("x"), `[]`, "multipart/form-data")
-	req.Body = httptest.NewRequest(http.MethodPost, "/v1/turns", bytes.NewReader([]byte("not multipart"))).Body
-	rr := httptest.NewRecorder()
-	newTurnHandler(fake).ServeHTTP(rr, req)
-	if rr.Code != 400 || len(fake.calls) != 0 {
-		t.Fatalf("malformed status=%d calls=%v", rr.Code, fake.calls)
-	}
-
-	var b bytes.Buffer
-	mw := multipart.NewWriter(&b)
-	p, _ := mw.CreatePart(textHeader("audio", "turn.webm", "audio/webm"))
-	p.Write([]byte("x"))
-	mw.WriteField("history", `[]`)
-	mw.WriteField("speech_mode", string(SpeechModeSimple))
-	mw.Close()
-	req = httptest.NewRequest(http.MethodPost, "/v1/turns", &b)
-	req.Header.Set("Content-Type", "multipart/form-data; boundary="+mw.Boundary())
-	rr = httptest.NewRecorder()
-	newTurnHandler(fake).ServeHTTP(rr, req)
-	if rr.Code != 422 || len(fake.calls) != 1 || fake.calls[0] != "transcribe" {
-		t.Fatalf("empty status=%d calls=%v", rr.Code, fake.calls)
+func TestTranscriptionRejectsBeforeAI(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		audio      []byte
+		status     int
+	}{
+		{name: "missing audio", code: "invalid_request", status: http.StatusBadRequest},
+		{name: "audio limit", code: "audio_too_large", audio: bytes.Repeat([]byte("x"), maxTurnAudio+1), status: http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeAI{transcript: "x"}
+			rr := httptest.NewRecorder()
+			newTranscriptionHandler(fake).ServeHTTP(rr, transcriptionRequest(t, tc.audio))
+			var got map[string]string
+			json.Unmarshal(rr.Body.Bytes(), &got)
+			if rr.Code != tc.status || got["code"] != tc.code || len(fake.calls) != 0 {
+				t.Fatalf("status=%d body=%s calls=%v", rr.Code, rr.Body.String(), fake.calls)
+			}
+		})
 	}
 }
 
-func textHeader(name, filename, contentType string) textproto.MIMEHeader {
-	h := make(textproto.MIMEHeader)
-	h.Set("Content-Disposition", "form-data; name=\""+name+"\"; filename=\""+filename+"\"")
-	h.Set("Content-Type", contentType)
-	return h
+func TestTranscriptionRejectsMalformedRequestBeforeAI(t *testing.T) {
+	fake := &fakeAI{transcript: "unused"}
+	req := httptest.NewRequest(http.MethodPost, "/v1/transcriptions", strings.NewReader("not multipart"))
+	req.Header.Set("Content-Type", "text/plain")
+	rr := httptest.NewRecorder()
+	newTranscriptionHandler(fake).ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest || len(fake.calls) != 0 {
+		t.Fatalf("status=%d calls=%v", rr.Code, fake.calls)
+	}
+}
+
+func TestReplySuccessIsolationAndHistory(t *testing.T) {
+	fake := &fakeAI{transcript: "Thank you", reply: " You're welcome! "}
+	rr := httptest.NewRecorder()
+	newReplyHandler(fake).ServeHTTP(rr, replyRequest(`{"history":[{"role":"user","text":"Earlier"},{"role":"buddy","text":"Tell me more"}],"transcript":" Thank you ","speech_mode":"advanced"}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var got map[string]string
+	json.Unmarshal(rr.Body.Bytes(), &got)
+	if got["reply"] != "You're welcome!" || len(got) != 1 || len(fake.calls) != 1 || fake.calls[0] != "reply" || fake.speechMode != SpeechModeAdvanced || len(fake.history) != 2 {
+		t.Fatalf("response=%v fake=%+v", got, fake)
+	}
+}
+
+func TestReplyRejectsInvalidInputBeforeAI(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{name: "malformed", body: `{`},
+		{name: "bad history", body: `{"history":[{"role":"buddy","text":"Out of order"}],"transcript":"Hello","speech_mode":"simple"}`},
+		{name: "empty transcript", body: `{"history":[],"transcript":"  ","speech_mode":"simple"}`},
+		{name: "bad mode", body: `{"history":[],"transcript":"Hello","speech_mode":"formal"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeAI{transcript: "Hello", reply: "Hi"}
+			rr := httptest.NewRecorder()
+			newReplyHandler(fake).ServeHTTP(rr, replyRequest(tc.body))
+			if rr.Code != http.StatusBadRequest || len(fake.calls) != 0 {
+				t.Fatalf("status=%d calls=%v", rr.Code, fake.calls)
+			}
+		})
+	}
+}
+
+func TestReplyFailureDoesNotTranscribe(t *testing.T) {
+	fake := &fakeAI{transcript: "Hello", err: context.DeadlineExceeded}
+	rr := httptest.NewRecorder()
+	newReplyHandler(fake).ServeHTTP(rr, replyRequest(`{"history":[],"transcript":"Hello","speech_mode":"simple"}`))
+	var got map[string]string
+	json.Unmarshal(rr.Body.Bytes(), &got)
+	if rr.Code != http.StatusGatewayTimeout || got["code"] != "timeout" || len(fake.calls) != 1 || fake.calls[0] != "reply" {
+		t.Fatalf("status=%d body=%s calls=%v", rr.Code, rr.Body.String(), fake.calls)
+	}
 }

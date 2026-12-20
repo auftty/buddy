@@ -25,22 +25,27 @@ function duplicates(ids) {
   return [...counts].filter(([, count]) => count > 1).map(([id]) => id);
 }
 
-export function checkCoverage(specText, e2eText) {
-  const specIds = idsFrom(specText);
+export function checkCoverageSources(specTexts, e2eText) {
   const e2eIds = idsFrom(e2eText);
-  const specSet = new Set(specIds);
+  const specSet = new Set(specTexts.flatMap(idsFrom));
   const e2eSet = new Set(e2eIds);
   const errors = [];
 
-  for (const id of duplicates(specIds)) errors.push(`duplicate scenario ID in spec: ${id}`);
+  for (const specText of specTexts) {
+    for (const id of duplicates(idsFrom(specText))) errors.push(`duplicate scenario ID in spec: ${id}`);
+  }
   for (const id of duplicates(e2eIds)) errors.push(`duplicate scenario ID in E2E annotations: ${id}`);
-  for (const id of specIds) {
+  for (const id of specSet) {
     if (!e2eSet.has(id)) errors.push(`missing E2E coverage for scenario: ${id}`);
   }
   for (const id of e2eIds) {
     if (!specSet.has(id)) errors.push(`unknown scenario ID in E2E annotations: ${id}`);
   }
   return errors;
+}
+
+export function checkCoverage(specText, e2eText) {
+  return checkCoverageSources([specText], e2eText);
 }
 
 async function collectE2eFiles(path) {
@@ -55,19 +60,21 @@ async function collectE2eFiles(path) {
   return files;
 }
 
-export async function mainSpecs(root = projectRoot) {
+export async function coverageSpecs(root = projectRoot) {
   const paths = [];
-  for await (const path of glob('openspec/specs/**/spec.md', { cwd: root })) paths.push(join(root, path));
-  if (!paths.length) throw new Error('No main specifications found.');
+  for await (const path of glob(['openspec/specs/**/spec.md', 'openspec/changes/*/specs/**/spec.md'], {
+    cwd: root, exclude: ['openspec/changes/archive/**'],
+  })) paths.push(join(root, path));
+  if (!paths.length) throw new Error('No main or active specifications found.');
   return paths.sort();
 }
 
 export async function run(specPaths, e2ePath = defaultE2ePath) {
-  const sources = specPaths?.length ? specPaths.map((path) => resolve(path)) : await mainSpecs();
-  const specText = (await Promise.all(sources.map((path) => readFile(path, 'utf8')))).join('\n');
+  const sources = specPaths?.length ? specPaths.map((path) => resolve(path)) : await coverageSpecs();
+  const specTexts = await Promise.all(sources.map((path) => readFile(path, 'utf8')));
   const files = await collectE2eFiles(e2ePath);
   const e2eText = (await Promise.all(files.map((file) => readFile(file, 'utf8')))).join('\n');
-  const errors = checkCoverage(specText, e2eText);
+  const errors = checkCoverageSources(specTexts, e2eText);
   if (errors.length) {
     throw new Error(['Specification coverage check failed:', ...errors].join('\n'));
   }

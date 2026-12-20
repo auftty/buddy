@@ -6,14 +6,20 @@ import MicrophoneMeter from './microphone-meter';
 
 type Message = { role: 'user' | 'buddy'; text: string };
 type SpeechMode = 'simple' | 'advanced';
-type Status = 'ready' | 'recording' | 'waiting';
-type FailedTurn = { audio: Blob; history: Message[]; speechMode: SpeechMode; retryable: boolean };
+type Status = 'ready' | 'recording' | 'finalizing' | 'waiting';
+type TurnContext = { history: Message[]; speechMode: SpeechMode; token: number };
+type FailedTurn =
+  | (TurnContext & { stage: 'transcription'; audio: Blob; retryable: boolean })
+  | (TurnContext & { stage: 'reply'; transcript: string });
 
 const maxHistoryMessages = 100;
+const recorderTimeslice = 1000;
+const previewInterval = 1500;
 const stopStream = (stream: MediaStream) => stream.getTracks().forEach((track) => track.stop());
 
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
+  const [draft, setDraft] = useState('');
   const [speechMode, setSpeechMode] = useState<SpeechMode>('simple');
   const [starterIndex, setStarterIndex] = useState(0);
   const [status, setStatus] = useState<Status>('ready');
@@ -36,52 +42,158 @@ export default function Home() {
   const statusRef = useRef(status);
   const microphoneOperation = useRef(0);
   const microphonePending = useRef<Promise<MediaStream | null> | null>(null);
+  const previewAbort = useRef<AbortController | null>(null);
+  const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewInFlight = useRef(false);
+  const previewDirty = useRef(false);
+  const lastPreviewAt = useRef(0);
+  const replyInFlightToken = useRef<number | null>(null);
+  const completedReplyToken = useRef<number | null>(null);
   const mounted = useRef(true);
   statusRef.current = status;
 
+  function previewIsActive(token: number) {
+    return sessionToken.current === token && statusRef.current === 'recording' && !cancelled.current;
+  }
+
+  async function runPreview(token: number) {
+    previewTimer.current = null;
+    if (!previewIsActive(token) || previewInFlight.current || chunks.current.length === 0) return;
+    previewInFlight.current = true;
+    previewDirty.current = false;
+    lastPreviewAt.current = Date.now();
+    const controller = new AbortController();
+    previewAbort.current = controller;
+    const form = new FormData();
+    form.append('audio', new Blob(chunks.current, { type: recorder.current?.mimeType || 'audio/webm' }), 'turn.webm');
+    try {
+      const response = await fetch('/v1/transcriptions', { method: 'POST', body: form, signal: controller.signal });
+      if (!response.ok) return;
+      const result = await response.json() as { transcript: string };
+      if (previewIsActive(token) && result.transcript.trim()) setDraft(result.transcript);
+    } catch {
+      // A preview is optional; finalization still uses the complete recording.
+    } finally {
+      previewInFlight.current = false;
+      if (previewAbort.current === controller) previewAbort.current = null;
+      if (previewDirty.current && previewIsActive(token)) queuePreview(token);
+    }
+  }
+
+  function queuePreview(token: number) {
+    previewDirty.current = true;
+    if (!previewIsActive(token) || previewInFlight.current || previewTimer.current) return;
+    const delay = Math.max(0, previewInterval - (Date.now() - lastPreviewAt.current));
+    if (delay > 0) {
+      previewTimer.current = setTimeout(() => void runPreview(token), delay);
+    } else {
+      void runPreview(token);
+    }
+  }
+
+  const stopPreviews = () => {
+    if (previewTimer.current) clearTimeout(previewTimer.current);
+    previewTimer.current = null;
+    previewAbort.current?.abort();
+    previewAbort.current = null;
+    previewDirty.current = false;
+  };
+
   const stopRecording = () => {
-    if (recorder.current?.state === 'recording') recorder.current.stop();
+    if (recorder.current?.state !== 'recording') return;
+    statusRef.current = 'finalizing';
+    setStatus('finalizing');
+    stopPreviews();
+    recorder.current.requestData();
+    recorder.current.stop();
   };
 
   const cancelRecording = (message: string) => {
     sessionToken.current += 1;
     pendingStart.current = null;
     cancelled.current = true;
+    stopPreviews();
     const activeRecorder = recorder.current;
     if (activeRecorder?.state === 'recording') activeRecorder.stop();
     recorder.current = null;
+    setDraft('');
+    statusRef.current = 'ready';
     setStatus('ready');
     setNotice(message);
   };
 
-  const sendTurn = async (audio: Blob, mode: SpeechMode, history: Message[] = messages) => {
+  const sendReply = async (transcript: string, context: TurnContext) => {
+    const { history, speechMode, token } = context;
+    if (token !== sessionToken.current || replyInFlightToken.current === token || completedReplyToken.current === token) return;
+    replyInFlightToken.current = token;
+    statusRef.current = 'waiting';
+    setStatus('waiting');
+    try {
+      const response = await fetch('/v1/replies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ history, transcript, speech_mode: speechMode }),
+      });
+      if (token !== sessionToken.current) return;
+      if (!response.ok) throw new Error('temporary reply failure');
+      const result = await response.json() as { reply: string };
+      if (token !== sessionToken.current || completedReplyToken.current === token) return;
+      completedReplyToken.current = token;
+      setMessages((current) => [...current, { role: 'buddy', text: result.reply }]);
+      setFailedTurn(null);
+      statusRef.current = 'ready';
+      setStatus('ready');
+      setNotice('Реплика обработана.');
+    } catch {
+      if (token !== sessionToken.current) return;
+      setFailedTurn({ stage: 'reply', transcript, history: [...history], speechMode, token });
+      statusRef.current = 'ready';
+      setStatus('ready');
+      setNotice('Buddy не смог подготовить ответ. Повторите без новой записи.');
+    } finally {
+      if (replyInFlightToken.current === token) replyInFlightToken.current = null;
+    }
+  };
+
+  const finalizeTurn = async (audio: Blob, context: TurnContext) => {
+    const { history, speechMode, token } = context;
+    if (token !== sessionToken.current) return;
     if (!audio.size) {
+      setDraft('');
+      statusRef.current = 'ready';
       setStatus('ready');
       setFailedTurn(null);
       setNotice('Не удалось записать звук. Попробуйте ещё раз.');
       return;
     }
+    statusRef.current = 'finalizing';
+    setStatus('finalizing');
     const form = new FormData();
     form.append('audio', audio, 'turn.webm');
-    form.append('history', JSON.stringify(history));
-    form.append('speech_mode', mode);
-    setStatus('waiting');
     try {
-      const response = await fetch('/v1/turns', { method: 'POST', body: form });
+      const response = await fetch('/v1/transcriptions', { method: 'POST', body: form });
+      if (token !== sessionToken.current) return;
       if (!response.ok) {
-        const retryableStatus = response.status === 408 || response.status === 425 || response.status === 429 || response.status >= 500;
-        throw new Error(retryableStatus ? 'temporary turn failure' : 'unusable recording');
+        const retryable = response.status === 408 || response.status === 425 || response.status === 429 || response.status >= 500;
+        setFailedTurn({ stage: 'transcription', audio, history: [...history], speechMode, token, retryable });
+        if (!retryable) setDraft('');
+        statusRef.current = 'ready';
+        setStatus('ready');
+        setNotice(retryable ? 'Не удалось отправить запись. Повторите отправку или запишите новую реплику.' : 'Не удалось разобрать запись. Запишите реплику заново.');
+        return;
       }
-      const result = await response.json() as { transcript: string; reply: string };
-      setMessages((current) => [...current, { role: 'user', text: result.transcript }, { role: 'buddy', text: result.reply }]);
+      const result = await response.json() as { transcript: string };
+      if (token !== sessionToken.current) return;
+      setDraft('');
       setFailedTurn(null);
+      setMessages((current) => [...current, { role: 'user', text: result.transcript }]);
+      await sendReply(result.transcript, context);
+    } catch {
+      if (token !== sessionToken.current) return;
+      setFailedTurn({ stage: 'transcription', audio, history: [...history], speechMode, token, retryable: true });
+      statusRef.current = 'ready';
       setStatus('ready');
-      setNotice('Реплика обработана.');
-    } catch (error) {
-      const retryable = !(error instanceof Error && error.message === 'unusable recording');
-      setFailedTurn({ audio, history: [...history], speechMode: mode, retryable });
-      setStatus('ready');
-      setNotice(retryable ? 'Не удалось отправить запись. Повторите отправку или запишите новую реплику.' : 'Не удалось разобрать запись. Запишите реплику заново.');
+      setNotice('Не удалось отправить запись. Повторите отправку или запишите новую реплику.');
     }
   };
 
@@ -180,12 +292,17 @@ export default function Home() {
   };
 
   const startRecording = async (fromSpace = false) => {
+    if (failedTurn?.stage === 'reply') return;
     if (status !== 'ready' || messages.length >= maxHistoryMessages) {
       if (messages.length >= maxHistoryMessages) setNotice('История заполнена. Начните новый разговор.');
       return;
     }
     const token = ++sessionToken.current;
     cancelled.current = false;
+    setFailedTurn(null);
+    setDraft('');
+    previewDirty.current = false;
+    lastPreviewAt.current = 0;
     pendingStart.current = { token, fromSpace };
     try {
       if (microphonePending.current) await microphonePending.current;
@@ -199,7 +316,12 @@ export default function Home() {
       pendingStart.current = null;
       const mediaRecorder = new MediaRecorder(stream);
       chunks.current = [];
-      mediaRecorder.ondataavailable = (event) => { if (event.data.size) chunks.current.push(event.data); };
+      mediaRecorder.ondataavailable = (event) => {
+        if (event.data.size) {
+          chunks.current.push(event.data);
+          queuePreview(token);
+        }
+      };
       mediaRecorder.onerror = () => {
         recorder.current = null;
         setStatus('ready');
@@ -209,10 +331,10 @@ export default function Home() {
         recorder.current = null;
         if (cancelled.current) return;
         const audio = new Blob(chunks.current, { type: mediaRecorder.mimeType || 'audio/webm' });
-        void sendTurn(audio, speechMode);
+        void finalizeTurn(audio, { history: messages, speechMode, token });
       };
       recorder.current = mediaRecorder;
-      mediaRecorder.start();
+      mediaRecorder.start(recorderTimeslice);
       setStatus('recording');
       setNotice('Идёт запись. Отпустите пробел или нажмите «Остановить и отправить».');
     } catch {
@@ -324,18 +446,24 @@ export default function Home() {
           <span className="copy-feedback" aria-live="polite">{copiedMessage === index ? 'Скопировано' : ''}</span>
         </div>
       </article>)}
-      {status === 'waiting' && <p className="waiting">Ждём ответ Buddy…</p>}
+      {draft && <article className="message user draft" data-testid="transcription-draft" aria-live="off">
+        <div className="label">Черновик</div>
+        <p lang="en">{draft}</p>
+      </article>}
+      {status === 'finalizing' && <p className="waiting">Уточняем транскрипт…</p>}
+      {status === 'waiting' && <p className="waiting">Buddy готовит ответ</p>}
     </section>
     <footer>
-      <button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={status === 'waiting' || historyFull}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button>
+      <button className={status === 'recording' ? 'recording' : ''} onClick={() => status === 'recording' ? stopRecording() : void startRecording()} disabled={status !== 'ready' && status !== 'recording' || failedTurn?.stage === 'reply' || historyFull}>{status === 'recording' ? 'Остановить и отправить' : 'Записать'}</button>
       <label className="microphone-choice">Микрофон
         <select aria-label="Микрофон" aria-busy={switchingMicrophone} value={selectedDeviceId} disabled={status !== 'ready' || microphones.length === 0} onChange={(event) => void activateMicrophone(event.target.value)}>
           {microphones.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `Микрофон ${index + 1}`}</option>)}
         </select>
       </label>
       <MicrophoneMeter stream={meterStream} onUnavailable={() => setNotice('Индикатор микрофона недоступен, но запись продолжится.')} />
-      {failedTurn?.retryable && <button onClick={() => void sendTurn(failedTurn.audio, failedTurn.speechMode, failedTurn.history)} disabled={status === 'waiting'}>Повторить</button>}
-      {failedTurn && !failedTurn.retryable && <button onClick={() => setFailedTurn(null)} disabled={status === 'waiting'}>Записать заново</button>}
+      {failedTurn?.stage === 'transcription' && failedTurn.retryable && <button onClick={() => void finalizeTurn(failedTurn.audio, failedTurn)} disabled={status !== 'ready'}>Повторить</button>}
+      {failedTurn?.stage === 'reply' && <button onClick={() => void sendReply(failedTurn.transcript, failedTurn)} disabled={status !== 'ready'}>Повторить</button>}
+      {failedTurn?.stage === 'transcription' && !failedTurn.retryable && <button onClick={() => setFailedTurn(null)} disabled={status !== 'ready'}>Записать заново</button>}
       <span>{status === 'recording' ? 'Говорите по-английски.' : 'Зажмите пробел, чтобы говорить. Отпустите, чтобы остановить запись.'}</span>
       {notice && <small>{notice}</small>}
     </footer>
