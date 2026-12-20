@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedNavigation } from './permission-policy';
+import { BUDDY_ORIGIN, isTrustedAudioPermission, isTrustedClipboardWritePermission, isTrustedNavigation } from './permission-policy';
 
 const trustedAudio = {
   permission: 'media',
@@ -35,6 +35,15 @@ test('denies media requests outside the Buddy origin', () => {
 
 test('denies media requests from sub frames', () => {
   assert.equal(isTrustedAudioPermission({ ...trustedAudio, isMainFrame: false }), false);
+});
+
+test('allows clipboard writing only for the main Buddy frame', () => {
+  const clipboardWrite = { ...trustedAudio, permission: 'clipboard-sanitized-write' };
+  assert.equal(isTrustedClipboardWritePermission(clipboardWrite), true);
+  assert.equal(isTrustedClipboardWritePermission({ ...clipboardWrite, isMainFrame: false }), false);
+  assert.equal(isTrustedClipboardWritePermission({ ...clipboardWrite, origin: 'https://example.com' }), false);
+  assert.equal(isTrustedClipboardWritePermission({ ...clipboardWrite, permission: 'clipboard-read' }), false);
+  assert.equal(isTrustedAudioPermission(clipboardWrite), false);
 });
 
 test('navigation stays on the Buddy origin', () => {

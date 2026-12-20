@@ -6,16 +6,36 @@ header { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid
 .brand { margin: 0 auto 0 0; display: inline-flex; align-items: center; gap: 8px; line-height: 1; }
 .brand img { display: block; }
 header { flex-wrap: wrap; }
+button.export-conversation { border: 1px solid #aab5ad; background: transparent; color: #3e5b4b; }
+button.export-conversation:hover:not(:disabled) { background: #e6ebe6; }
+button.export-conversation:focus-visible { outline: 3px solid #8aa594; outline-offset: 2px; }
 .conversation { flex: 1; padding: 42px 8px; overflow-y: auto; }
 .empty, .waiting { color: #77736a; text-align: center; margin-top: 20vh; }
+.starter { max-width: 620px; margin: 12vh auto 0; }
+.starter-question { margin: 24px 0; color: #24231f; font-size: 24px; font-weight: 650; line-height: 1.4; }
+.starter-next { border: 1px solid #aab5ad; padding: 10px 18px; background: transparent; color: #3e5b4b; }
+.starter small { display: block; margin-top: 20px; }
 .message { max-width: 720px; margin: 0 auto 28px; }
 .label { color: #3e5b4b; font-size: 13px; font-weight: 700; margin-bottom: 7px; }
 .message p { margin: 0; font-size: 19px; line-height: 1.5; }
 .message.buddy { padding-left: 28px; }
+.message-actions { display: flex; align-items: center; gap: 10px; min-height: 36px; margin-top: 8px; }
+button.copy-message { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: 1px solid #aab5ad; border-radius: 8px; background: transparent; color: #3e5b4b; }
+button.copy-message:hover { background: #e6ebe6; }
+button.copy-message:focus-visible { outline: 3px solid #8aa594; outline-offset: 2px; }
+.copy-feedback { color: #3e5b4b; font-size: 13px; }
 footer { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; border-top: 1px solid #dedbd2; padding-top: 20px; }
 button { border: 0; border-radius: 10px; padding: 13px 25px; background: #3e5b4b; color: white; font: inherit; font-weight: 650; cursor: pointer; }
 button:disabled { opacity: .55; cursor: default; }
 button.recording { background: #a64b3c; }
+.microphone-choice { display: flex; flex-direction: column; gap: 5px; color: #625f57; font-size: 12px; }
+.microphone-choice select { max-width: 190px; min-height: 38px; border: 1px solid #aab5ad; border-radius: 8px; padding: 7px 30px 7px 10px; background: #f6f4ef; color: #24231f; font: inherit; font-size: 14px; }
+.microphone-choice select:focus-visible { outline: 3px solid #8aa594; outline-offset: 2px; }
+.microphone-choice select:disabled { opacity: .55; }
+.microphone-meter { width: min(240px, 28vw); height: 52px; flex: 1 1 150px; min-width: 120px; }
+.microphone-meter canvas { display: block; width: 100%; height: 100%; }
+.microphone-meter[aria-hidden="true"] { visibility: hidden; }
 footer span { color: #625f57; }
 footer small { width: 100%; color: #716d64; }
-@media (max-width: 560px) { .shell { padding: 20px 18px; } .conversation { padding-inline: 0; } }
+@media (max-width: 560px) { .shell { padding: 20px 18px; } .conversation { padding-inline: 0; } .starter-question { font-size: 21px; } .microphone-choice { flex: 1 1 150px; } .microphone-choice select { max-width: 100%; width: 100%; } .microphone-meter { order: 5; width: 100%; flex-basis: 100%; height: 44px; } }
+@media (prefers-reduced-motion: reduce) { .microphone-meter canvas { transition: none; } }

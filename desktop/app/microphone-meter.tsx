@@ -6,17 +6,13 @@ import { appendFrame, drawMeter, smoothLevel, type MeterFrame } from './micropho
 
 type Props = {
   stream: MediaStream | null;
-  active: boolean;
   onUnavailable: () => void;
-  onInterrupted: () => void;
 };
 
-export default function MicrophoneMeter({ stream, active, onUnavailable, onInterrupted }: Props) {
+export default function MicrophoneMeter({ stream, onUnavailable }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const activeRef = useRef(active);
-  const callbacksRef = useRef({ onUnavailable, onInterrupted });
-  activeRef.current = active;
-  callbacksRef.current = { onUnavailable, onInterrupted };
+  const callbacksRef = useRef({ onUnavailable });
+  callbacksRef.current = { onUnavailable };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -38,8 +34,6 @@ export default function MicrophoneMeter({ stream, active, onUnavailable, onInter
     let disposed = false;
     let frameId = 0;
     let level = 0;
-    let opacity = 1;
-    let previousTime = performance.now();
     const history: MeterFrame[] = [];
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -54,39 +48,19 @@ export default function MicrophoneMeter({ stream, active, onUnavailable, onInter
     const observer = new ResizeObserver(resize);
     observer.observe(canvas);
 
-    const interrupted = () => callbacksRef.current.onInterrupted();
-    stream.getAudioTracks().forEach((track) => track.addEventListener('ended', interrupted));
-
-    const draw = (time: number) => {
+    const draw = () => {
       if (disposed) return;
-      const elapsed = Math.min(50, time - previousTime);
-      previousTime = time;
       const bounds = canvas.getBoundingClientRect();
-
-      if (activeRef.current) {
-        const reading = analyser.read();
-        appendFrame(history, reading.samples);
-        level = smoothLevel(level, reading.level);
-        opacity = 1;
-        canvas.dataset.level = reading.level.toFixed(4);
-        canvas.dataset.glow = level.toFixed(4);
-        canvas.setAttribute('aria-valuenow', String(Math.round(reading.level * 100)));
-        canvas.dataset.active = 'true';
-      } else {
-        opacity = Math.max(0, opacity - elapsed / 220);
-        level *= 0.8;
-        canvas.dataset.active = opacity > 0 ? 'fading' : 'false';
-        canvas.dataset.glow = '0.0000';
-      }
-
-      drawMeter(context, bounds.width, bounds.height, reducedMotion ? history.slice(-1) : history, level, opacity);
-      canvas.dataset.trail = String(opacity > 0 ? history.slice(-4, -1).filter((frame) => frame.level > 0).length : 0);
-      if (activeRef.current || opacity > 0) frameId = requestAnimationFrame(draw);
-      else {
-        history.length = 0;
-        context.clearRect(0, 0, bounds.width, bounds.height);
-        canvas.dataset.level = '0.0000';
-      }
+      const reading = analyser.read();
+      appendFrame(history, reading.samples);
+      level = smoothLevel(level, reading.level);
+      canvas.dataset.level = reading.level.toFixed(4);
+      canvas.dataset.glow = level.toFixed(4);
+      canvas.setAttribute('aria-valuenow', String(Math.round(reading.level * 100)));
+      canvas.dataset.active = 'true';
+      drawMeter(context, bounds.width, bounds.height, reducedMotion ? history.slice(-1) : history, level, 1);
+      canvas.dataset.trail = String(history.slice(-4, -1).filter((frame) => frame.level > 0).length);
+      frameId = requestAnimationFrame(draw);
     };
     frameId = requestAnimationFrame(draw);
 
@@ -95,13 +69,13 @@ export default function MicrophoneMeter({ stream, active, onUnavailable, onInter
       disposed = true;
       cancelAnimationFrame(frameId);
       observer.disconnect();
-      stream.getAudioTracks().forEach((track) => track.removeEventListener('ended', interrupted));
       analyser.dispose();
       history.length = 0;
       canvas.dataset.active = 'false';
       canvas.dataset.level = '0.0000';
       canvas.dataset.glow = '0.0000';
       canvas.dataset.trail = '0';
+      canvas.setAttribute('aria-valuenow', '0');
       context.clearRect(0, 0, canvas.width, canvas.height);
     };
   }, [stream]);

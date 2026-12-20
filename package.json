@@ -1,5 +1,10 @@
 {
   "name": "buddy",
   "private": true,
-  "scripts": { "start": "sh scripts/start.sh" }
+  "scripts": {
+    "start": "sh scripts/start.sh"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2"
+  }
 }
