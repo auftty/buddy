@@ -5,14 +5,16 @@ import { conversationStarters } from './conversation-starters';
 import MicrophoneMeter from './microphone-meter';
 
 type Message = { role: 'user' | 'buddy'; text: string };
+type SpeechMode = 'simple' | 'advanced';
 type Status = 'ready' | 'recording' | 'waiting';
-type FailedTurn = { audio: Blob; history: Message[]; retryable: boolean };
+type FailedTurn = { audio: Blob; history: Message[]; speechMode: SpeechMode; retryable: boolean };
 
 const maxHistoryMessages = 100;
 const stopStream = (stream: MediaStream) => stream.getTracks().forEach((track) => track.stop());
 
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
+  const [speechMode, setSpeechMode] = useState<SpeechMode>('simple');
   const [starterIndex, setStarterIndex] = useState(0);
   const [status, setStatus] = useState<Status>('ready');
   const [notice, setNotice] = useState('Перед первой отправкой запись и текст диалога будут переданы в Groq для обработки.');
@@ -52,7 +54,7 @@ export default function Home() {
     setNotice(message);
   };
 
-  const sendTurn = async (audio: Blob, history: Message[] = messages) => {
+  const sendTurn = async (audio: Blob, mode: SpeechMode, history: Message[] = messages) => {
     if (!audio.size) {
       setStatus('ready');
       setFailedTurn(null);
@@ -62,6 +64,7 @@ export default function Home() {
     const form = new FormData();
     form.append('audio', audio, 'turn.webm');
     form.append('history', JSON.stringify(history));
+    form.append('speech_mode', mode);
     setStatus('waiting');
     try {
       const response = await fetch('/v1/turns', { method: 'POST', body: form });
@@ -76,7 +79,7 @@ export default function Home() {
       setNotice('Реплика обработана.');
     } catch (error) {
       const retryable = !(error instanceof Error && error.message === 'unusable recording');
-      setFailedTurn({ audio, history: [...history], retryable });
+      setFailedTurn({ audio, history: [...history], speechMode: mode, retryable });
       setStatus('ready');
       setNotice(retryable ? 'Не удалось отправить запись. Повторите отправку или запишите новую реплику.' : 'Не удалось разобрать запись. Запишите реплику заново.');
     }
@@ -206,7 +209,7 @@ export default function Home() {
         recorder.current = null;
         if (cancelled.current) return;
         const audio = new Blob(chunks.current, { type: mediaRecorder.mimeType || 'audio/webm' });
-        void sendTurn(audio);
+        void sendTurn(audio, speechMode);
       };
       recorder.current = mediaRecorder;
       mediaRecorder.start();
@@ -297,6 +300,11 @@ export default function Home() {
       {messages.length > 0 && <button className="export-conversation" type="button" onClick={() => void exportConversation()} disabled={isExporting}>Экспортировать</button>}
       {historyFull && <button onClick={startNewConversation}>Новый разговор</button>}
     </header>
+    <fieldset className="speech-mode">
+      <legend>Режим речи</legend>
+      <button type="button" aria-pressed={speechMode === 'simple'} onClick={() => setSpeechMode('simple')}>Простая речь</button>
+      <button type="button" aria-pressed={speechMode === 'advanced'} onClick={() => setSpeechMode('advanced')}>Сложная речь</button>
+    </fieldset>
     <section className="conversation" aria-live="polite">
       {messages.length === 0 ? status === 'ready' && <div className="empty starter">
         <p>Чтобы начать, скажите что-нибудь по-английски.</p>
@@ -326,7 +334,7 @@ export default function Home() {
         </select>
       </label>
       <MicrophoneMeter stream={meterStream} onUnavailable={() => setNotice('Индикатор микрофона недоступен, но запись продолжится.')} />
-      {failedTurn?.retryable && <button onClick={() => void sendTurn(failedTurn.audio, failedTurn.history)} disabled={status === 'waiting'}>Повторить</button>}
+      {failedTurn?.retryable && <button onClick={() => void sendTurn(failedTurn.audio, failedTurn.speechMode, failedTurn.history)} disabled={status === 'waiting'}>Повторить</button>}
       {failedTurn && !failedTurn.retryable && <button onClick={() => setFailedTurn(null)} disabled={status === 'waiting'}>Записать заново</button>}
       <span>{status === 'recording' ? 'Говорите по-английски.' : 'Зажмите пробел, чтобы говорить. Отпустите, чтобы остановить запись.'}</span>
       {notice && <small>{notice}</small>}

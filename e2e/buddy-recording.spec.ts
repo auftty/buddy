@@ -445,6 +445,8 @@ test("[SD-001][SD-002][SD-005] sends one voice turn after Space keyup through Go
         "Перед первой отправкой запись и текст диалога будут переданы в Groq для обработки.",
       ),
     ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Простая речь" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "Сложная речь" })).toHaveAttribute("aria-pressed", "false");
     await page.locator(".conversation").click();
     const turns: string[] = [];
     page.on("request", (request) => {
@@ -626,9 +628,12 @@ test("[SD-019] excludes the previous conversation after starting a new one", asy
     const page = await app.firstWindow();
     for (let turn = 0; turn < 50; turn += 1) await completeVoiceTurn(page, turn === 49);
     await expect(page.locator(".message")).toHaveCount(100);
+    await page.getByRole("button", { name: "Сложная речь" }).click();
     await page.getByRole("button", { name: "Новый разговор" }).click();
     await expect(page.locator(".message")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Экспортировать" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Сложная речь" })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Простая речь" }).click();
 
     await completeVoiceTurn(page);
     const filePath = join(scratch, "new-conversation.md");
@@ -642,6 +647,57 @@ test("[SD-019] excludes the previous conversation after starting a new one", asy
     expect(markdown).not.toContain("I remember your English practice.");
   } finally {
     await closeBuddy(app, "SD-019");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-034][SD-035] switches to richer replies without changing the conversation history", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await completeVoiceTurn(page);
+    const previousConversation = await page.locator(".conversation").innerText();
+    await page.getByRole("button", { name: "Сложная речь" }).click();
+    await expect.poll(() => page.locator(".conversation").innerText()).toBe(previousConversation);
+    await completeVoiceTurn(page);
+    await expect(page.getByText("That sounds great!", { exact: true })).toBeVisible();
+    await expect(page.getByText("Regular English practice cultivates nuanced expression.", { exact: true })).toBeVisible();
+    await expect(page.getByText("I like to practice English", { exact: true })).toHaveCount(2);
+  } finally {
+    await closeBuddy(app, "SD-034-SD-035");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("[SD-036] retries with the original speech mode after the selection changes", async () => {
+  process.env.BUDDY_E2E_RETRY_SECOND = "1";
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    await completeVoiceTurn(page);
+    await page.locator(".conversation").click();
+    await page.keyboard.down("Space");
+    await expect(page.getByRole("button", { name: "Остановить и отправить" })).toBeVisible();
+    await page.keyboard.up("Space");
+    await expect(page.getByRole("button", { name: "Повторить" })).toBeVisible();
+    await page.getByRole("button", { name: "Сложная речь" }).click();
+    await page.getByRole("button", { name: "Повторить" }).click();
+    // The Go fake rejects the retry unless its original simple mode is preserved.
+    await expect(page.getByText("I remember your English practice.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Сложная речь" })).toHaveAttribute("aria-pressed", "true");
+  } finally {
+    delete process.env.BUDDY_E2E_RETRY_SECOND;
+    await closeBuddy(app, "SD-036");
     await stopProcess(server);
     await rm(scratch, { recursive: true, force: true });
   }

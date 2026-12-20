@@ -128,35 +128,48 @@ func TestTurnGroqTranscriptionOutcome(t *testing.T) {
 }
 
 func TestGroqReplyContract(t *testing.T) {
-	client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/openai/v1/chat/completions" {
-			t.Errorf("path = %q", r.URL.Path)
-		}
-		var payload struct {
-			Model    string `json:"model"`
-			Messages []struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			} `json:"messages"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatal(err)
-		}
-		if payload.Model != chatModel || len(payload.Messages) != 4 {
-			t.Errorf("payload = %+v", payload)
-		}
-		wantRoles := []string{"system", "user", "assistant", "user"}
-		for i, want := range wantRoles {
-			if payload.Messages[i].Role != want {
-				t.Errorf("role %d = %q", i, payload.Messages[i].Role)
+	for _, tc := range []struct {
+		mode            SpeechMode
+		modeInstruction string
+	}{
+		{SpeechModeSimple, "short phrases and everyday English vocabulary"},
+		{SpeechModeAdvanced, "richer and more varied English vocabulary"},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			client := testGroq(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/openai/v1/chat/completions" {
+					t.Errorf("path = %q", r.URL.Path)
+				}
+				var payload struct {
+					Model    string `json:"model"`
+					Messages []struct {
+						Role    string `json:"role"`
+						Content string `json:"content"`
+					} `json:"messages"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					t.Fatal(err)
+				}
+				if payload.Model != chatModel || len(payload.Messages) != 4 {
+					t.Errorf("payload = %+v", payload)
+				}
+				wantRoles := []string{"system", "user", "assistant", "user"}
+				for i, want := range wantRoles {
+					if payload.Messages[i].Role != want {
+						t.Errorf("role %d = %q", i, payload.Messages[i].Role)
+					}
+				}
+				if !strings.Contains(payload.Messages[0].Content, tc.modeInstruction) || !strings.Contains(payload.Messages[0].Content, "Do not correct or explain") {
+					t.Errorf("system prompt = %q", payload.Messages[0].Content)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"choices":[{"message":{"content":"Nice!"}}]}`)
+			}))
+			got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.", tc.mode)
+			if err != nil || got != "Nice!" {
+				t.Fatalf("Reply = %q, %v", got, err)
 			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"choices":[{"message":{"content":"Nice!"}}]}`)
-	}))
-	got, err := client.Reply(context.Background(), []DialogueMessage{{Role: "user", Text: "I cook."}, {Role: "buddy", Text: "What do you cook?"}}, "Pasta.")
-	if err != nil || got != "Nice!" {
-		t.Fatalf("Reply = %q, %v", got, err)
+		})
 	}
 }
 

@@ -19,6 +19,7 @@ type e2eFakeAI struct {
 	attempt       int
 	failedAudio   [sha256.Size]byte
 	failedHistory []DialogueMessage
+	failedMode    SpeechMode
 	empty         bool
 }
 
@@ -45,21 +46,28 @@ func (ai *e2eFakeAI) Transcribe(_ context.Context, audio []byte) (string, error)
 	return "I like to practice English", nil
 }
 
-func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ string) (string, error) {
+func (ai *e2eFakeAI) Reply(_ context.Context, history []DialogueMessage, _ string, speechMode SpeechMode) (string, error) {
 	ai.mu.Lock()
 	defer ai.mu.Unlock()
 	if ai.retryTest {
 		switch ai.attempt {
 		case 2:
 			ai.failedHistory = slices.Clone(history)
+			ai.failedMode = speechMode
 			return "", context.DeadlineExceeded
 		case 3:
 			if !slices.Equal(ai.failedHistory, history) {
 				return "", errors.New("history changed on retry")
 			}
+			if ai.failedMode != speechMode {
+				return "", errors.New("speech mode changed on retry")
+			}
 		}
 	}
 	ai.lastHistory = append([]DialogueMessage(nil), history...)
+	if speechMode == SpeechModeAdvanced {
+		return "Regular English practice cultivates nuanced expression.", nil
+	}
 	if len(history) == 2 &&
 		history[0].Role == "user" && history[0].Text == "I like to practice English" &&
 		history[1].Role == "buddy" && history[1].Text == "That sounds great!" {

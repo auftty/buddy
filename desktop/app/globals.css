@@ -9,6 +9,11 @@ header { flex-wrap: wrap; }
 button.export-conversation { border: 1px solid #aab5ad; background: transparent; color: #3e5b4b; }
 button.export-conversation:hover:not(:disabled) { background: #e6ebe6; }
 button.export-conversation:focus-visible { outline: 3px solid #8aa594; outline-offset: 2px; }
+.speech-mode { display: flex; align-items: center; gap: 8px; margin: 16px 0 0; padding: 0; border: 0; }
+.speech-mode legend { float: left; margin-right: 8px; padding: 10px 0; color: #625f57; font-size: 13px; }
+.speech-mode button { padding: 8px 14px; border: 1px solid #aab5ad; background: transparent; color: #3e5b4b; }
+.speech-mode button[aria-pressed="true"] { background: #3e5b4b; color: white; }
+.speech-mode button:focus-visible { outline: 3px solid #8aa594; outline-offset: 2px; }
 .conversation { flex: 1; padding: 42px 8px; overflow-y: auto; }
 .empty, .waiting { color: #77736a; text-align: center; margin-top: 20vh; }
 .starter { max-width: 620px; margin: 12vh auto 0; }

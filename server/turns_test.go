@@ -16,6 +16,7 @@ import (
 type fakeAI struct {
 	audio             []byte
 	history           []DialogueMessage
+	speechMode        SpeechMode
 	transcript, reply string
 	calls             []string
 	err               error
@@ -26,9 +27,10 @@ func (f *fakeAI) Transcribe(_ context.Context, audio []byte) (string, error) {
 	f.audio = append([]byte(nil), audio...)
 	return f.transcript, f.err
 }
-func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string) (string, error) {
+func (f *fakeAI) Reply(_ context.Context, history []DialogueMessage, transcript string, speechMode SpeechMode) (string, error) {
 	f.calls = append(f.calls, "reply")
 	f.history = append([]DialogueMessage(nil), history...)
+	f.speechMode = speechMode
 	if f.err != nil {
 		return "", f.err
 	}
@@ -48,6 +50,7 @@ func turnRequest(t *testing.T, audio []byte, history string, contentType string)
 	}
 	part.Write(audio)
 	mw.WriteField("history", history)
+	mw.WriteField("speech_mode", string(SpeechModeAdvanced))
 	mw.Close()
 	req := httptest.NewRequest(http.MethodPost, "/v1/turns", &body)
 	req.Header.Set("Content-Type", contentType+"; boundary="+mw.Boundary())
@@ -69,7 +72,7 @@ func TestTurnSuccessIsolationAndOrder(t *testing.T) {
 	if got["transcript"] != "hello" || got["reply"] != "Hi there" {
 		t.Fatalf("response=%v", got)
 	}
-	if string(fake.audio) != "current-audio" || len(fake.history) != 2 || fake.calls[0] != "transcribe" || fake.calls[1] != "reply" {
+	if string(fake.audio) != "current-audio" || len(fake.history) != 2 || fake.speechMode != SpeechModeAdvanced || fake.calls[0] != "transcribe" || fake.calls[1] != "reply" {
 		t.Fatalf("fake=%+v", fake)
 	}
 }
@@ -101,6 +104,39 @@ func TestTurnRejectsBeforeAI(t *testing.T) {
 	}
 }
 
+func TestTurnRejectsInvalidSpeechModeBeforeAI(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode []string
+	}{
+		{"missing", nil},
+		{"unknown", []string{"formal"}},
+		{"duplicate", []string{"simple", "advanced"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeAI{transcript: "x", reply: "y"}
+			var body bytes.Buffer
+			writer := multipart.NewWriter(&body)
+			part, _ := writer.CreatePart(textHeader("audio", "turn.webm", "audio/webm"))
+			part.Write([]byte("x"))
+			writer.WriteField("history", `[]`)
+			for _, mode := range tc.mode {
+				writer.WriteField("speech_mode", mode)
+			}
+			writer.Close()
+			req := httptest.NewRequest(http.MethodPost, "/v1/turns", &body)
+			req.Header.Set("Content-Type", writer.FormDataContentType())
+			rr := httptest.NewRecorder()
+			newTurnHandler(fake).ServeHTTP(rr, req)
+			var got map[string]string
+			json.Unmarshal(rr.Body.Bytes(), &got)
+			if rr.Code != http.StatusBadRequest || got["code"] != "invalid_request" || len(fake.calls) != 0 {
+				t.Fatalf("status=%d body=%s calls=%v", rr.Code, rr.Body.String(), fake.calls)
+			}
+		})
+	}
+}
+
 func TestTurnUnsupportedAndEmptyTranscript(t *testing.T) {
 	fake := &fakeAI{transcript: "   ", reply: "never"}
 	req := turnRequest(t, []byte("x"), `[]`, "multipart/form-data")
@@ -116,6 +152,7 @@ func TestTurnUnsupportedAndEmptyTranscript(t *testing.T) {
 	p, _ := mw.CreatePart(textHeader("audio", "turn.webm", "audio/webm"))
 	p.Write([]byte("x"))
 	mw.WriteField("history", `[]`)
+	mw.WriteField("speech_mode", string(SpeechModeSimple))
 	mw.Close()
 	req = httptest.NewRequest(http.MethodPost, "/v1/turns", &b)
 	req.Header.Set("Content-Type", "multipart/form-data; boundary="+mw.Boundary())

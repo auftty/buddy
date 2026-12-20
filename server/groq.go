@@ -148,12 +148,16 @@ func (g *Groq) Transcribe(ctx context.Context, audio []byte) (string, error) {
 	return strings.TrimSpace(*response.Text), nil
 }
 
-func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string) (string, error) {
+func (g *Groq) Reply(ctx context.Context, history []DialogueMessage, transcript string, speechMode SpeechMode) (string, error) {
 	type chatMessage struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English. Do not correct or explain the user's English; reply briefly with a conversational question or comment."}}
+	modeInstruction := "Use short phrases and everyday English vocabulary."
+	if speechMode == SpeechModeAdvanced {
+		modeInstruction = "Use richer and more varied English vocabulary while staying natural and concise."
+	}
+	messages := []chatMessage{{Role: "system", Content: "You are a friendly conversational English practice partner. Continue the conversation naturally in English on the same topic. Do not correct or explain the user's English; reply briefly with a conversational question or comment. " + modeInstruction}}
 	for _, message := range history {
 		role := message.Role
 		if role == "buddy" {
